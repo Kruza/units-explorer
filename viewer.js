@@ -44,7 +44,7 @@ window.open3D = (url, title) => {
         controls.target.set(0, size.y / 2, 0);
         camera.position.set(r * 1.1, r * 0.7, r * 1.3);
         controls.autoRotate = true; controls.update();
-        status.textContent = `${size.x.toFixed(1)} × ${size.z.toFixed(1)} × ${size.y.toFixed(1)} m · drag to rotate, scroll to zoom`;
+        status.textContent = "Drag to rotate, scroll to zoom, right-drag to pan.";
     }, undefined, () => { status.textContent = 'No 3D model for this unit.'; });
     if (!frame) loop();
 };

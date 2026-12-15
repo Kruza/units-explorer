@@ -24,10 +24,18 @@ def _blk(s, i):
     return len(s)
 
 def _affine(txt):
-    m = re.match(r'\s*\{(matrix34|orientation)\s+([-\d.eE\s]+)\}', txt)
-    if not m: return None
-    v = [float(x) for x in m.group(2).split()]
-    return ([v[0:3], v[3:6], v[6:9]], v[9:12] if len(v) >= 12 else [0, 0, 0])
+    """Leading transform of a bone / volume body: {matrix34 ...}, {orientation ...} and/or {position x y z}."""
+    R, t, found, i = [[1, 0, 0], [0, 1, 0], [0, 0, 1]], [0, 0, 0], False, 0
+    while True:
+        m = re.match(r'\s*\{(matrix34|orientation|position)\s+([-\d.eE\s]+)\}', txt[i:], re.I)
+        if not m: break
+        v = [float(x) for x in m.group(2).split()]; kind = m.group(1).lower(); found = True
+        if kind == 'position': t = v[:3]
+        else:
+            R = [v[0:3], v[3:6], v[6:9]]
+            if kind == 'matrix34' and len(v) >= 12: t = v[9:12]
+        i += m.end()
+    return (R, t) if found else None
 
 def _compose(a, b):
     """apply a, then b (row vectors: p' = p @ R + t)"""
@@ -53,8 +61,9 @@ def skeleton(mdl):
     vols = {}
     for m in re.finditer(r'\{volume "(\w+)"', mdl):
         b = mdl[m.start():_blk(mdl, m.start())]
-        bone = re.search(r'\{bone "(\w+)"', b); mm = re.search(r'\{matrix34[^}]*\}', b)
-        local = _affine(mm.group(0)) if mm else ID
+        bone = re.search(r'\{bone "(\w+)"', b)
+        tf = ''.join(x.group(0) for x in re.finditer(r'\{(?:matrix34|orientation|position)\s+[-\d.eE\s]+\}', b, re.I))
+        local = _affine(tf) or ID
         vols[m.group(1)] = _compose(local, world.get(bone.group(1), ID)) if bone else local
     return vols
 

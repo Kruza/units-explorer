@@ -106,11 +106,18 @@
     }
 
     // ---------- sidebar navigation ----------
+    // Nations expand/collapse; subpages of other nations come from doota/nav_index.js
+    const NAV = window.NAV_INDEX || {};
+    let navOpen = {};
+    try { navOpen = JSON.parse(localStorage.getItem('nav_open') || '{}'); } catch (e) {}
+    if (navOpen[TREE.code] === undefined) navOpen[TREE.code] = true;
     function renderNav() {
         nav.innerHTML = (window.NATIONS || []).map(n => {
-            if (n.code !== TREE.code) return `<a class="nation" href="${n.page}">${esc(n.name)}</a>`;
-            return `<a class="nation open" href="${n.page}">${esc(n.name)}</a>` + TREE.pages.map(p =>
-                `<a class="sub${p.id === page ? ' current' : ''}" href="#${p.id}">${esc(p.name)} <span class="n">(${all.filter(x => x.page === p.id).length})</span></a>`).join('');
+            const subs = n.code === TREE.code ? TREE.pages.map(p => ({ id: p.id, name: p.name, count: all.filter(x => x.page === p.id).length })) : NAV[n.code];
+            const open = subs && navOpen[n.code];
+            let h = `<a class="nation${subs ? '' : ' leaf'}${open ? ' open' : ''}${n.code === TREE.code ? ' here' : ''}" href="${n.page}" data-code="${n.code}">${esc(n.name)}</a>`;
+            if (open) h += subs.map(p => `<a class="sub${n.code === TREE.code && p.id === page ? ' current' : ''}" href="${n.code === TREE.code ? '' : n.page}#${p.id}">${esc(p.name)} <span class="n">(${p.count})</span></a>`).join('');
+            return h;
         }).join('');
     }
 
@@ -225,16 +232,25 @@
             ${row('Speed', m.speed ? m.speed + ' km/h' + (m.reverse ? ` &middot; reverse ${m.reverse}` : '') : '')}
             ${row('Weight', m.weight ? m.weight + (heavy ? ' t' : ' kg') : '')}
             ${row('Engine', m.power ? m.power + ' hp' : '')}
-            ${row('Fuel', m.fuel ? m.fuel + ' l' + (m.range ? ` &middot; ${m.range} km` : '') : '')}
         </table>`;
-        if (u.armor) h += `<div class="sect">Armour (mm)</div><table>${u.armor.map(a =>
-            row(a.part, a.max === a.min ? a.max : `${a.max} <span style="color:#888">thickest &middot; ${a.min} thinnest</span>`)).join('')}</table>`;
+        if (u.armor && !Array.isArray(u.armor)) {
+            const dirs = ['front', 'side', 'rear', 'top'];
+            h += `<div class="sect">Armour</div><table class="armor"><tr><th></th>${dirs.map(d => `<th>${d[0].toUpperCase() + d.slice(1)}</th>`).join('')}</tr>` +
+                Object.entries(u.armor).map(([part, f]) => `<tr><td>${esc(part)}</td>${dirs.map(d => {
+                    const x = f[d];
+                    if (!x) return '<td>-</td>';
+                    const tip = `${x.mm} mm plate, ${x.angle}\u00b0 impact angle, covers ${x.share}% of the ${d} silhouette.\nTypical line-of-sight ${x.los} mm, weakest ${x.weakest} mm.`;
+                    return `<td title="${tip}"><b>${x.mm}</b><br><span class="eff">${x.angle}\u00b0 &middot; ${x.los}</span></td>`;
+                }).join('')}</tr>`).join('') +
+                `</table><div class="note">Bold: main plate in mm. Below: impact angle for a level shot &middot; typical effective thickness in mm (slope and cast-steel factor included). Hover for the weakest spot.</div>`;
+        }
         const ammo = u.ammo || [], shells = ammo.filter(a => a.kind === 'shell'), small = ammo.filter(a => a.kind !== 'shell');
         (u.weapons || []).forEach((w, i) => {
             const main = i === 0 && (w.pens || w.reload || w.range);
             h += `<div class="sect">${main ? 'Main weapon' : i === 0 ? 'Weapon' : 'Secondary'}: ${esc(weaponName(w.id))}</div><table>
                 ${row('Calibre', w.calibre ? w.calibre + ' mm' : '')}
-                ${row('Range', w.range ? w.range + ' m' + (w.indirect ? ' (indirect fire)' : '') : '')}
+                ${row('Range', w.range ? (w.minRange ? w.minRange + '&ndash;' : '') + w.range + ' m' + (w.indirect ? ' (indirect fire)' : '') : '')}
+                ${row('Rate of fire', w.rpm ? w.rpm + ' rounds/min' : '')}
                 ${row('Reload', w.reload ? w.reload + ' s' : '')}
             </table>`;
             if (i === 0 && shells.length) {
@@ -286,8 +302,16 @@
     }
     window.addEventListener('hashchange', () => { const h = location.hash.slice(1); if (pageById[h] && h !== page) go(h); });
     nav.addEventListener('click', e => {
-        const a = e.target.closest('a.sub');
-        if (a) { e.preventDefault(); go(a.getAttribute('href').slice(1)); }
+        const a = e.target.closest('a');
+        if (!a) return;
+        if (a.classList.contains('nation') && !a.classList.contains('leaf')) {
+            e.preventDefault();                       // nations with subpages expand/collapse
+            navOpen[a.dataset.code] = !navOpen[a.dataset.code];
+            try { localStorage.setItem('nav_open', JSON.stringify(navOpen)); } catch (err) {}
+            renderNav();
+        } else if (a.classList.contains('sub') && a.getAttribute('href').startsWith('#')) {
+            e.preventDefault(); go(a.getAttribute('href').slice(1));
+        }
     });
     info.addEventListener('click', e => {
         const a = e.target.closest('a[data-go]');

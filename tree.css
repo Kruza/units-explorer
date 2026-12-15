@@ -11,6 +11,8 @@ body { margin: 0; background: #111; color: #ddd; font: 12px Arial, Helvetica, sa
 #nav a:hover { background: #2b2b2b; }
 #nav a.nation::before { content: '\25B8'; display: inline-block; width: 14px; color: #888; }
 #nav a.nation.open::before { content: '\25BE'; color: #ff3b3b; }
+#nav a.nation.leaf::before { content: ''; }
+#nav a.nation.here { font-weight: bold; }
 #nav a.sub { padding-left: 30px; }
 #nav a.sub .n { color: #777; }
 #nav a.current { color: #ff3b3b; font-weight: bold; }
@@ -27,6 +29,9 @@ body { margin: 0; background: #111; color: #ddd; font: 12px Arial, Helvetica, sa
 #info table.pen th, #info table.pen td { text-align: right; width: auto; padding: 3px 4px; }
 #info table.pen th { color: #999; }
 #info table.pen th:first-child, #info table.pen td:first-child { text-align: left; color: #ddd; }
+#info table.armor th, #info table.armor td { text-align: center; width: auto; }
+#info table.armor td:first-child { text-align: left; color: #999; }
+#info table.armor .eff { color: #888; font-size: 11px; }
 #info .note { color: #777; font-size: 11px; margin: -4px 0 8px; }
 #info .sect { font-weight: bold; color: #fff; margin: 8px 0 3px; }
 #info a { color: #ddd; }

@@ -5,6 +5,8 @@ Usage: python3 tools/extract_units.py "<game dir>" <nation> [repo dir]
 Run tools/extract_tree.py first: unit ids are taken from doota/tree_<nation>.js.
 """
 import sys, os, re, json, zipfile, posixpath
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import armor
 
 def strip_comments(s):
     return re.sub(r';[^\n]*', '', s)
@@ -18,6 +20,29 @@ def block(s, start):
             d -= 1
             if d == 0: return s[start:i + 1]
     return s[start:]
+
+def paren(s, start):
+    """Balanced (...) starting at index of '('."""
+    d = 0
+    for i in range(start, len(s)):
+        if s[i] == '(': d += 1
+        elif s[i] == ')':
+            d -= 1
+            if d == 0: return s[start:i + 1]
+    return s[start:]
+
+def expand(t, defines, depth=4):
+    """Inline preset macro calls ("name" a(1) b(2)) with %a/%b substituted."""
+    for _ in range(depth):
+        out, i, hit = [], 0, False
+        for m in re.finditer(r'\("([^"]+)"', t):
+            if m.start() < i or m.group(1) not in defines: continue
+            call = paren(t, m.start()); a = args(call[len(m.group(0)):])
+            body = re.sub(r'%(\w+)', lambda x: a.get(x.group(1), x.group(0)), defines[m.group(1)])
+            out += [t[i:m.start()], body]; i = m.start() + len(call); hit = True
+        t = ''.join(out) + t[i:]
+        if not hit: break
+    return t
 
 def args(s):
     return {k: v for k, v in re.findall(r'(\w+)\(([^()]*)\)', s)}
@@ -40,10 +65,17 @@ def main():
     defs = {}
     for n in vnames:
         if n.endswith('.def'): defs.setdefault(posixpath.basename(n)[:-4], n)
-    stuff = {}
+    stuff, defines = {}, {}
     for n in gl.namelist():
         if n.startswith('set/stuff/') and not n.endswith('/'):
-            stuff.setdefault(posixpath.basename(n), n)
+            b = posixpath.basename(n)
+            stuff.setdefault(b, n)
+            if '.' in b[1:]: stuff.setdefault(b.rsplit('.', 1)[0], n)
+            if b.endswith('.pattern'): stuff.setdefault('pattern ' + b[:-8], n)
+            if b.startswith('.'):          # preset macros: (define "name" ...)
+                t = strip_comments(gl.read(n).decode('utf-8', 'replace'))
+                for m in re.finditer(r'\(define "([^"]+)"', t):
+                    defines.setdefault(m.group(1), paren(t, m.start())[len(m.group(0)):-1])
     rd = lambda z, n: z.read(n).decode('utf-8', 'replace')
     units_set = strip_comments(rd(gl, 'set/multiplayer/units/conquest/units_%s.set' % nat))
 
@@ -53,23 +85,28 @@ def main():
         if path in seen or path not in vnames: return []
         seen.add(path)
         raw = rd(vz, path); out = [raw]
-        for inc in re.findall(r'\(include "([^"/][^"]*)"', raw):
+        for inc in re.findall(r'\(include\s+"([^"/\\][^"]*)"', raw):
             out += texts(posixpath.normpath(posixpath.join(posixpath.dirname(path), inc)), seen)
         return out
 
     def gun(name):
         chain, cur = [], name if name in stuff else name.split()[-1]
-        while cur and cur in stuff and len(chain) < 8:
+        while cur and cur in stuff and len(chain) < 10:
             t = strip_comments(rd(gl, stuff[cur])); chain.append(t)
-            m = re.search(r'\{from "([^"]+)"', t); cur = m.group(1) if m and not m.group(1).startswith('pattern') else None
+            m = re.search(r'\{from "([^"]+)"', t); cur = m.group(1) if m else None
         g = {'pens': {}}
-        for t in reversed(chain):                       # parent first, child overrides
+        for raw in reversed(chain):                     # parent first, child overrides
+            t = expand(raw, defines)
             m = re.search(r'\{calibre ([\d.]+)', t);  g['calibre'] = num(m.group(1)) if m else g.get('calibre')
-            m = re.search(r'\("reload time"\s+seconds\(([\d.]+)\)', t); g['reload'] = num(m.group(1)) if m else g.get('reload')
-            m = re.search(r'\("range_(\d+)(_\w+)?"\)', t)
-            if m: g['range'] = int(m.group(1)); g['indirect'] = bool(m.group(2))
-            m = re.search(r'\{range (\d+)', t);  g['range'] = int(m.group(1)) if m else g.get('range')
-            for kind, a in re.findall(r'\("(penetration\w*)"([^\n]*)\)', t):
+            m = re.search(r'\{rechargeTime ([\d.]+)', t); g['reload'] = num(m.group(1)) if m else g.get('reload')
+            m = re.search(r'\{recoveryTime \(/ 60 ([\d.]+)\)', t)
+            if m: g['rpm'] = round(float(m.group(1)))
+            m = re.search(r'\{maxRange ([\d.]+)', t) or re.search(r'\{range ([\d.]+)', t)
+            if m: g['range'] = num(m.group(1))
+            m = re.search(r'\{minRange ([\d.]+)', t)
+            if m: g['minRange'] = num(m.group(1))
+            if 'curved_firing_arc' in raw or re.search(r'"range_\d+_howitzer"', raw) or 'minRange' in t: g['indirect'] = True
+            for kind, a in re.findall(r'\("(penetration\w*)"([^\n]*)\)', raw):
                 a = args(a)
                 if 'shell' not in a: continue
                 rng = num(a.get('range')) or g.get('range') or 250
@@ -80,7 +117,7 @@ def main():
                     if nxt:
                         d0, v0 = table[-1]; table.append([rng, round(v0 + (nxt[1] - v0) * (rng - d0) / (nxt[0] - d0))])
                 g['pens'][a['shell']] = table
-                if a.get('range'): g['range'] = rng
+        if 'rpm' in g and (g.get('calibre') or 99) > 20: del g['rpm']   # rate of fire only for MGs
         return {k: v for k, v in g.items() if v not in (None, {}, False)}
 
     out, missing = {}, []
@@ -100,17 +137,18 @@ def main():
         for t in clean:
             m = re.search(r'\("mobility_(\w+)"(.*?)\n\s*\)', t, re.S)
             if m:
-                a = args(m.group(2)); u['mobility'] = {k: num(a[k]) for k in ('speed', 'reverse', 'weight', 'power', 'fuel', 'range') if num(a.get(k)) is not None}
+                a = args(m.group(2)); u['mobility'] = {k: num(a[k]) for k in ('speed', 'reverse', 'weight', 'power') if num(a.get(k)) is not None}
                 u['mobility']['kind'] = m.group(1); break
-        # armour: thickest / thinnest plate per group
-        groups = {}
-        for t in raws:
-            for name, base, rest in re.findall(r'\{volume "(\w+)"[^\n]*\n?\s*\{thickness ([\d.]+)((?:\s*\{\w+ [\d.]+\})*)', t):
-                grp = 'Hull' if name.startswith('body') else 'Turret' if name.startswith('turret') else 'Mantlet' if name.startswith('mantlet') else None
-                if grp: groups.setdefault(grp, []).extend([float(base)] + [float(x) for x in re.findall(r'\{\w+ ([\d.]+)\}', rest)])
-            sh = [float(x) for x in re.findall(r'\("shield(?:_group)?" args "[^"]+" ([\d.]+)', t)]
-            if sh: groups.setdefault('Shield', []).extend(sh)
-        if groups: u['armor'] = [{'part': g, 'max': num(max(v)), 'min': num(min(v))} for g, v in groups.items()]
+        # armour: ray-cast through the armour meshes (see tools/armor.py)
+        folder = posixpath.dirname(defs[uid])
+        mdl = next((rd(vz, posixpath.join(folder, m)) for m in re.findall(r'\{extension "([^"]+\.mdl)"', '\n'.join(raws), re.I)
+                    if posixpath.join(folder, m) in vnames), None)
+        if mdl:
+            try:
+                a = armor.vehicle_armor(mdl, clean, lambda f: vz.read(posixpath.join(folder, f)) if posixpath.join(folder, f) in vnames else None)
+                if a: u['armor'] = a
+            except Exception as e:
+                print('armour failed', uid, e)
         # weapons per mount (the .def overrides its includes)
         weapons, seen = [], set()
         for t in clean:

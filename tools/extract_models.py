@@ -12,6 +12,8 @@ from armor import _blk, bones, _compose
 from PIL import Image
 
 TEX_SIZE = 512
+HUMAN_LOD = int(os.environ.get('HUMAN_LOD', '1'))      # soldiers: the game's first reduced-detail meshes
+HUMAN_TEX = 1024
 SCALE = 20          # game units are 5 cm
 SKIP = re.compile(r'enumerator|number|hole|fx|_broken|_destroyed|crash', re.I)
 
@@ -51,7 +53,7 @@ def read_ply(b):
         if all(0.95 < math.sqrt(sum(c * c for c in v)) < 1.05 for v in sample):
             nofs = o; break
     nrm = [struct.unpack_from('<3f', b, off + k * stride + nofs) for k in range(n)] if nofs is not None else None
-    uofs = (nofs + 12) if nofs is not None else None
+    uofs = (nofs + 12 + (4 if (stride - nofs - 12) in (12, 28) else 0)) if nofs is not None else None    # some formats carry a 4-byte colour before the UV
     uv = [struct.unpack_from('<2f', b, off + k * stride + uofs) for k in range(n)] if uofs is not None and uofs + 8 <= stride else None
     # skin: weights (floats) then 4 bone-index bytes sit between position and normal
     wts = None
@@ -63,7 +65,7 @@ def read_ply(b):
         out.append((mat, pos, nrm, uv, idx[first * 3:(first + count) * 3], (skin_names, lst, wts) if wts and lst else None))
     return out
 
-def mdl_parts(mdl):
+def mdl_parts(mdl, level=1):
     """-> list of (ply file, affine to vehicle space)"""
     parts = []
     for name, v in bones(mdl).items():
@@ -75,12 +77,12 @@ def mdl_parts(mdl):
             if not lod: break
             e = _blk(plain, lod.start())
             alts = re.findall(r'\{VolumeView "([^"]+\.ply)"', plain[lod.start():e], re.I)
-            if alts: files.append(alts[1] if len(alts) > 1 else alts[0])
+            if alts: files.append(alts[min(level, len(alts) - 1)])
             plain = plain[:lod.start()] + plain[e + 1:]
         files = re.findall(r'\{VolumeView "([^"]+\.ply)"', plain, re.I) + files
         stems = {re.sub(r'_lod\d+(?=\.ply$)', '', f, flags=re.I) for f in files}
         if len(stems) < len(files):           # all LODs listed plainly (humans): take _lod1, else the base mesh
-            files = [next((f for f in files if f.lower() == st[:-4].lower() + '_lod1.ply'), st) for st in sorted(stems)]
+            files = [next((f for f in files if level and f.lower() == st[:-4].lower() + '_lod%d.ply' % level), st) for st in sorted(stems)]
         parts += [(f, xf) for f in files]
     return parts
 
@@ -140,8 +142,8 @@ class Paks:
         if (name, frame) not in self.anm_cache: self.anm_cache[(name, frame)] = read_anm(self.props.read(name), frame)
         return self.anm_cache[(name, frame)]
     def has(self, k, n): return n.lower() in self.lower[k]
-    def texture(self, k, mtl_path):
-        if mtl_path in self.tex_cache: return self.tex_cache[mtl_path]
+    def texture(self, k, mtl_path, size=TEX_SIZE):
+        if (mtl_path, size) in self.tex_cache: return self.tex_cache[(mtl_path, size)]
         jpg = None
         if self.has(k, mtl_path):
             m = re.search(r'\{diffuse\s+"([^"]+)"', self.read(k, mtl_path).decode('latin1'))
@@ -157,13 +159,13 @@ class Paks:
                     if self.has(k, p): data = self.read(k, p); break
             if data:
                 try:
-                    im = Image.open(io.BytesIO(data)).convert('RGB'); im.thumbnail((TEX_SIZE, TEX_SIZE))
+                    im = Image.open(io.BytesIO(data)).convert('RGB'); im.thumbnail((size, size))
                     buf = io.BytesIO(); im.save(buf, 'JPEG', quality=80); jpg = buf.getvalue()
                 except Exception:
                     pass
-        self.tex_cache[mtl_path] = jpg; return jpg
+        self.tex_cache[(mtl_path, size)] = jpg; return jpg
 
-def entity_parts(pk, k, def_path, xf=None, offset=(0, 0, 0)):
+def entity_parts(pk, k, def_path, xf=None, offset=(0, 0, 0), lod=1):
     """parts of a game entity: list of (pak, ply path, affine, offset); also returns the bone table"""
     folder = posixpath.dirname(def_path)
     text = pk.read(k, def_path).decode('utf-8', 'replace')
@@ -171,12 +173,19 @@ def entity_parts(pk, k, def_path, xf=None, offset=(0, 0, 0)):
     mdl = next((m for t in inc for m in re.findall(r'\{extension "([^"]+\.mdl)"', t, re.I)), None)
     if not mdl or not pk.has(k, posixpath.join(folder, mdl)): return [], {}
     text = pk.read(k, posixpath.join(folder, mdl)).decode('utf-8', 'replace')
-    out = []
-    for ply, a in mdl_parts(text):
+    out, bn = [], bones(text)
+    undo = None
+    if xf and bn and os.environ.get('KEEPFLIP') != '1':      # an item attached to a bone sits in that bone's space: drop the item's own root orientation
+        R0 = next(iter(bn.values()))[0][0]
+        undo = ([[R0[j][i] for j in range(3)] for i in range(3)], [0, 0, 0])
+    for ply, a in mdl_parts(text, lod):
+        if undo: a = _compose(a, undo)
         out.append((k, posixpath.normpath(posixpath.join(folder, ply)), _compose(a, xf) if xf else a, offset, folder, None))
-    return out, bones(text)
+    return out, bn
 
-def build(pk, parts):
+STATS = {}
+
+def build(pk, parts, tex_size=TEX_SIZE):
     """parts -> glb bytes (or None)"""
     groups = {}
     for k, path, (R, t), off, own_dir, pose in parts:
@@ -207,6 +216,7 @@ def build(pk, parts):
                     if tot > 0:
                         w = [x / tot for x in acc]
                         if q: q = accn
+                    else: STATS['unskinned'] = STATS.get('unskinned', 0) + 1
                 w = [w[j] + off[j] for j in range(3)]
                 g[0].append((w[0] / SCALE, w[2] / SCALE, -w[1] / SCALE))          # game z-up units (5 cm) -> glTF y-up metres
                 if N:
@@ -218,7 +228,7 @@ def build(pk, parts):
                 for c in range(0, len(tri) - 2, 3): tri[c + 1], tri[c + 2] = tri[c + 2], tri[c + 1]
             g[3].extend(tri)
     if not groups: return None
-    return glb([(pk.texture(k, m), P, N if len(N) == len(P) else None, U if len(U) == len(P) else None, I) for (k, m), (P, N, U, I) in groups.items()])
+    return glb([(pk.texture(k, m, tex_size), P, N if len(N) == len(P) else None, U if len(U) == len(P) else None, I) for (k, m), (P, N, U, I) in groups.items()])
 
 def quat_to_rows(x, y, z):
     """compressed quaternion (w >= 0 implied) -> rotation in row-vector form"""
@@ -264,7 +274,7 @@ def soldier(pk, nat, breed_name, era, offset, variant=0):
     skin = re.search(r'\{skin "([^"]+)"', br)
     d = skin and pk.base.get(('hum', skin.group(1).lower()))
     if not d: return []
-    parts, bn = entity_parts(pk, 'hum', d, None, offset)
+    parts, bn = entity_parts(pk, 'hum', d, None, offset, lod=HUMAN_LOD)
     rest = {k: v[0] for k, v in bn.items()}
     anm = pk.anim(IDLE, variant * 45)
     posed = {}
@@ -275,12 +285,12 @@ def soldier(pk, nat, breed_name, era, offset, variant=0):
     parts = [p[:5] + ((rest, posed),) for p in parts]
     helm = re.search(r'\{head\s+"?([\w.\-]+)"?\}', br)
     if helm and ('inv', helm.group(1).lower()) in pk.base and 'head' in posed:
-        parts += entity_parts(pk, 'inv', pk.base[('inv', helm.group(1).lower())], posed['head'], offset)[0]
+        parts += entity_parts(pk, 'inv', pk.base[('inv', helm.group(1).lower())], posed['head'], offset, lod=HUMAN_LOD)[0]
     # weapon in hands: the first loaded weapon, else the first item that is a weapon
     items = [(m.group(1).lower(), bool(m.group(2))) for m in re.finditer(r'\{item "([\w\-]+)[^"]*"\s*(filling|filled)?', br)]
     weapons = [n for n, _ in sorted(items, key=lambda x: not x[1]) if '/-weapon/' in pk.base.get(('inv', n), '') and 'grenade' not in n and 'knife' not in n]
     if weapons and 'right_hand' in posed:
-        parts += entity_parts(pk, 'inv', pk.base[('inv', weapons[0])], posed['right_hand'], offset)[0]
+        parts += entity_parts(pk, 'inv', pk.base[('inv', weapons[0])], posed['right_hand'], offset, lod=HUMAN_LOD)[0]
     return parts
 
 def strip(t): return re.sub(r';[^\n]*', '', t)
@@ -309,10 +319,11 @@ def main():
             parts, cols = [], 6
             for n, name in enumerate(members):     # rows of six, 1.4 m apart (game units: 5 cm)
                 parts += soldier(pk, nat, name, era, (-(n // cols) * 28, (n % cols - (min(len(members), cols) - 1) / 2) * 28, 0), n % 4)
-        data = build(pk, parts) if parts else None
+        data = build(pk, parts, HUMAN_TEX if kind == 'squad' else TEX_SIZE) if parts else None
         if not data: failed.append(uid); continue
         with open(os.path.join(out_dir, uid + '.glb'), 'wb') as f: f.write(data)
         total += len(data); done.append(uid)
+    if STATS: print('stats', STATS)
     print('models', len(done), '| total %.1f MB' % (total / 1e6), '| no model', failed)
 
 if __name__ == '__main__':

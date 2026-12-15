@@ -18,20 +18,21 @@ SKIP = re.compile(r'enumerator|number|hole|fx|_broken|_destroyed|crash', re.I)
 def read_ply(b):
     """-> list of (material, positions, normals, uvs, indices)"""
     if b[:4] != b'EPLY': return []
-    i, meshes, verts, idx = 4, [], None, None
+    i, meshes, verts, idx, skin_names = 4, [], None, None, None
     while i + 4 <= len(b):
         tag = b[i:i + 4]; i += 4
         if tag == b'BNDS': i += 24
         elif tag == b'SKIN':                                    # skinned mesh (tracks): list of bone names
-            n = struct.unpack_from('<I', b, i)[0]; i += 4
-            for _ in range(n): i += 1 + b[i]
+            n = struct.unpack_from('<I', b, i)[0]; i += 4; skin_names = []
+            for _ in range(n): skin_names.append(b[i + 1:i + 1 + b[i]].decode('latin1')); i += 1 + b[i]
         elif tag == b'MESH':
             _, first, count, _ = struct.unpack_from('<4I', b, i); i += 16
             if not b[i + 1:i + 1 + b[i]].lower().endswith(b'.mtl'): i += 4     # optional RGBA colour before the material name
             n = b[i]; mat = b[i + 1:i + 1 + n].decode('latin1'); i += 1 + n
+            lst = None
             if b[i:i + 4] not in (b'MESH', b'VERT', b'INDX', b'SKIN', b'BNDS'):   # skinned: bone index list
-                i += 1 + b[i]
-            meshes.append((mat, first, count))
+                lst = list(b[i + 1:i + 1 + b[i]]); i += 1 + b[i]
+            meshes.append((mat, first, count, lst))
         elif tag == b'VERT':
             n, stride, _ = struct.unpack_from('<IHH', b, i); i += 8
             verts = (n, stride, i); i += n * stride
@@ -52,25 +53,34 @@ def read_ply(b):
     nrm = [struct.unpack_from('<3f', b, off + k * stride + nofs) for k in range(n)] if nofs is not None else None
     uofs = (nofs + 12) if nofs is not None else None
     uv = [struct.unpack_from('<2f', b, off + k * stride + uofs) for k in range(n)] if uofs is not None and uofs + 8 <= stride else None
+    # skin: weights (floats) then 4 bone-index bytes sit between position and normal
+    wts = None
+    if skin_names and nofs is not None and nofs >= 20:
+        nw = (nofs - 16) // 4
+        wts = [(struct.unpack_from('<%df' % nw, b, off + k * stride + 12), b[off + k * stride + 12 + 4 * nw:off + k * stride + 16 + 4 * nw]) for k in range(n)]
     out = []
-    for mat, first, count in meshes or [('', 0, len(idx) // 3)]:
-        out.append((mat, pos, nrm, uv, idx[first * 3:(first + count) * 3]))
+    for mat, first, count, lst in meshes or [('', 0, len(idx) // 3, None)]:
+        out.append((mat, pos, nrm, uv, idx[first * 3:(first + count) * 3], (skin_names, lst, wts) if wts and lst else None))
     return out
 
 def mdl_parts(mdl):
     """-> list of (ply file, affine to vehicle space)"""
     parts = []
-    for name, (xf, own) in bones(mdl).items():
+    for name, v in bones(mdl).items():
+        xf, own = v[0], v[1]
         if SKIP.search(name): continue
-        lod = re.search(r'\{LODView', own, re.I)
-        plain = own[:lod.start()] + own[_blk(own, lod.start()) + 1:] if lod else own
-        files = re.findall(r'\{VolumeView "([^"]+\.ply)"', plain, re.I)
+        files, plain = [], own
+        while True:                               # every LODView block: take its second entry (lower detail) if there is one
+            lod = re.search(r'\{LODView', plain, re.I)
+            if not lod: break
+            e = _blk(plain, lod.start())
+            alts = re.findall(r'\{VolumeView "([^"]+\.ply)"', plain[lod.start():e], re.I)
+            if alts: files.append(alts[1] if len(alts) > 1 else alts[0])
+            plain = plain[:lod.start()] + plain[e + 1:]
+        files = re.findall(r'\{VolumeView "([^"]+\.ply)"', plain, re.I) + files
         stems = {re.sub(r'_lod\d+(?=\.ply$)', '', f, flags=re.I) for f in files}
         if len(stems) < len(files):           # all LODs listed plainly (humans): take _lod1, else the base mesh
             files = [next((f for f in files if f.lower() == st[:-4].lower() + '_lod1.ply'), st) for st in sorted(stems)]
-        if lod:
-            alts = re.findall(r'\{VolumeView "([^"]+\.ply)"', own[lod.start():_blk(own, lod.start())], re.I)
-            if alts: files.append(alts[1] if len(alts) > 1 else alts[0])     # lower-detail LOD
         parts += [(f, xf) for f in files]
     return parts
 
@@ -116,6 +126,7 @@ class Paks:
             'veh': ('entity', '-vehicle.pak'), 'hum': ('entity', 'humanskin.pak'), 'inv': ('entity', 'inventory.pak'),
             'gl': ('gamelogic.pak',)}.items()}
         self.names = {k: set(z.namelist()) for k, z in self.z.items()}
+        self.lower = {k: {n.lower(): n for n in v} for k, v in self.names.items()}      # the game ignores case in paths
         self.base = {}
         for k in ('veh', 'hum', 'inv'):
             for n in self.names[k]:
@@ -123,24 +134,33 @@ class Paks:
         self.tex = [zipfile.ZipFile(os.path.join(r, 'texture', 'common', f)) for f in ('_vehicle.pak', '_hum.pak', '_weapon.pak', '_military.pak', 'common.pak')]
         self.texnames = [set(t.namelist()) for t in self.tex]
         self.tex_cache = {}
-    def read(self, k, n): return self.z[k].read(n)
-    def has(self, k, n): return n in self.names[k]
+        self.props = zipfile.ZipFile(os.path.join(r, 'properties.pak')); self.anm_cache = {}
+    def read(self, k, n): return self.z[k].read(self.lower[k][n.lower()])
+    def anim(self, name, frame):
+        if (name, frame) not in self.anm_cache: self.anm_cache[(name, frame)] = read_anm(self.props.read(name), frame)
+        return self.anm_cache[(name, frame)]
+    def has(self, k, n): return n.lower() in self.lower[k]
     def texture(self, k, mtl_path):
         if mtl_path in self.tex_cache: return self.tex_cache[mtl_path]
         jpg = None
         if self.has(k, mtl_path):
-            m = re.search(r'\{diffuse "\$/([^"]+)"', self.read(k, mtl_path).decode('latin1'))
-            if m:
-                p = m.group(1).lstrip('/').lower() + '.dds'
+            m = re.search(r'\{diffuse\s+"([^"]+)"', self.read(k, mtl_path).decode('latin1'))
+            data = None
+            if m and m.group(1).startswith('$/'):                # shared texture archives
+                p = m.group(1)[2:].lstrip('/').lower() + '.dds'
                 for t, names in zip(self.tex, self.texnames):
                     hit = p if p in names else next((n for n in names if n.lower() == p), None)
-                    if hit:
-                        try:
-                            im = Image.open(io.BytesIO(t.read(hit))).convert('RGB'); im.thumbnail((TEX_SIZE, TEX_SIZE))
-                            buf = io.BytesIO(); im.save(buf, 'JPEG', quality=80); jpg = buf.getvalue()
-                        except Exception:
-                            pass
-                        break
+                    if hit: data = t.read(hit); break
+            elif m:                                              # texture file next to the model
+                for ext in ('.dds', '.tga', '.png'):
+                    p = posixpath.join(posixpath.dirname(mtl_path), m.group(1) + ext)
+                    if self.has(k, p): data = self.read(k, p); break
+            if data:
+                try:
+                    im = Image.open(io.BytesIO(data)).convert('RGB'); im.thumbnail((TEX_SIZE, TEX_SIZE))
+                    buf = io.BytesIO(); im.save(buf, 'JPEG', quality=80); jpg = buf.getvalue()
+                except Exception:
+                    pass
         self.tex_cache[mtl_path] = jpg; return jpg
 
 def entity_parts(pk, k, def_path, xf=None, offset=(0, 0, 0)):
@@ -153,25 +173,43 @@ def entity_parts(pk, k, def_path, xf=None, offset=(0, 0, 0)):
     text = pk.read(k, posixpath.join(folder, mdl)).decode('utf-8', 'replace')
     out = []
     for ply, a in mdl_parts(text):
-        out.append((k, posixpath.normpath(posixpath.join(folder, ply)), _compose(a, xf) if xf else a, offset, folder))
+        out.append((k, posixpath.normpath(posixpath.join(folder, ply)), _compose(a, xf) if xf else a, offset, folder, None))
     return out, bones(text)
 
 def build(pk, parts):
     """parts -> glb bytes (or None)"""
     groups = {}
-    for k, path, (R, t), off, own_dir in parts:
+    for k, path, (R, t), off, own_dir, pose in parts:
         if not pk.has(k, path): continue
         flip = (R[0][0] * (R[1][1] * R[2][2] - R[1][2] * R[2][1]) - R[0][1] * (R[1][0] * R[2][2] - R[1][2] * R[2][0]) + R[0][2] * (R[1][0] * R[2][1] - R[1][1] * R[2][0])) < 0
-        for mat, P, N, U, I in read_ply(pk.read(k, path)):
+        for mat, P, N, U, I, skin in read_ply(pk.read(k, path)):
             mtl = posixpath.join(own_dir, mat)                         # the entity's own material (uniform variant) first
             if not pk.has(k, mtl): mtl = posixpath.join(posixpath.dirname(path), mat)
             g = groups.setdefault((k, mtl), ([], [], [], []))
             base = len(g[0]); used = sorted(set(I)); remap = {v: n + base for n, v in enumerate(used)}
             for v in used:
-                p = P[v]; w = [sum(p[c] * R[c][j] for c in range(3)) + t[j] + off[j] for j in range(3)]
+                p = P[v]; w = [sum(p[c] * R[c][j] for c in range(3)) + t[j] for j in range(3)]
+                q = [sum(N[v][c] * R[c][j] for c in range(3)) for j in range(3)] if N else None
+                if pose and skin:                                   # linear blend skinning: rest pose -> animation pose
+                    names, lst, wts = skin; ws, bi = wts[v]; ws = list(ws) + [1 - sum(ws)]
+                    acc, accn, tot = [0, 0, 0], [0, 0, 0], 0
+                    for wgt, b_i in zip(ws, bi):
+                        if wgt <= 0 or b_i >= len(lst) or not 0 < lst[b_i] <= len(names): continue
+                        nm = names[lst[b_i] - 1]
+                        if nm not in pose[0]: continue
+                        (Rr, tr), (Rp, tp) = pose[0][nm], pose[1][nm]
+                        loc = [sum((w[c] - tr[c]) * Rr[j][c] for c in range(3)) for j in range(3)]       # into the bone's rest frame
+                        for j in range(3): acc[j] += wgt * (sum(loc[c] * Rp[c][j] for c in range(3)) + tp[j])
+                        if q:
+                            ln = [sum(q[c] * Rr[j][c] for c in range(3)) for j in range(3)]
+                            for j in range(3): accn[j] += wgt * sum(ln[c] * Rp[c][j] for c in range(3))
+                        tot += wgt
+                    if tot > 0:
+                        w = [x / tot for x in acc]
+                        if q: q = accn
+                w = [w[j] + off[j] for j in range(3)]
                 g[0].append((w[0] / SCALE, w[2] / SCALE, -w[1] / SCALE))          # game z-up units (5 cm) -> glTF y-up metres
                 if N:
-                    n = N[v]; q = [sum(n[c] * R[c][j] for c in range(3)) for j in range(3)]
                     L = math.sqrt(sum(x * x for x in q)) or 1
                     g[1].append((q[0] / L, q[2] / L, -q[1] / L))
                 if U: g[2].append(U[v])
@@ -182,26 +220,67 @@ def build(pk, parts):
     if not groups: return None
     return glb([(pk.texture(k, m), P, N if len(N) == len(P) else None, U if len(U) == len(P) else None, I) for (k, m), (P, N, U, I) in groups.items()])
 
-def soldier(pk, nat, breed_name, era, offset):
-    """parts for one soldier: body (skinned, rest pose), helmet on the head bone, main weapon on the back"""
+def quat_to_rows(x, y, z):
+    """compressed quaternion (w >= 0 implied) -> rotation in row-vector form"""
+    w = math.sqrt(max(0.0, 1 - x * x - y * y - z * z))
+    M = [[1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+         [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+         [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]]
+    return M if os.environ.get('QCONV') == 'B' else [[M[j][i] for j in range(3)] for i in range(3)]
+
+def read_anm(b, frame=0):
+    """EANM animation -> {bone: (position or None, rotation rows or None)} at the given frame (frames are deltas)"""
+    i = 8; state = {}
+    if b[:4] != b'EANM' or b[i:i + 4] != b'FRMS': return state
+    i += 8
+    n = struct.unpack_from('<I', b, i + 4)[0]; i += 8; names = []
+    for _ in range(n):
+        L = struct.unpack_from('<I', b, i)[0]; names.append(b[i + 4:i + 4 + L].decode('latin1')); i += 4 + L
+    f = 0
+    while b[i:i + 4] == b'FRM2' and f <= frame:
+        cnt = b[i + 6]; i += 7; ok = True
+        new = dict(state)
+        for _ in range(cnt):
+            bone, flags = b[i], struct.unpack_from('<H', b, i + 1)[0]; i += 3
+            if bone >= len(names) or flags & ~0x0f: ok = False; break
+            pos, rot = new.get(names[bone], (None, None))
+            if flags & 1: pos = struct.unpack_from('<3f', b, i); i += 12
+            if flags & 2: rot = quat_to_rows(*struct.unpack_from('<3f', b, i)); i += 12
+            new[names[bone]] = (pos, rot)
+        if not ok or (i < len(b) and b[i:i + 4] != b'FRM2'): break       # unknown data: keep the last good frame
+        state = new; f += 1
+    return state
+
+IDLE = os.environ.get('IDLE', 'properties/animation/human/idle/gun/5_anim_idle_gun_2hand.anm')
+
+def soldier(pk, nat, breed_name, era, offset, variant=0):
+    """parts for one soldier: skinned body posed with the game's standing idle, helmet on the head, weapon in the right hand"""
     path = None
     for e in [era, 'mid', 'early', 'late', '']:
         cand = 'set/breed/mp/%s/%s%s.set' % (nat, e + '/' if e else '', breed_name)
-        if e is not None and pk.has('gl', cand): path = cand; break
+        if pk.has('gl', cand): path = cand; break
     if not path: return []
     br = strip(pk.read('gl', path).decode('utf-8', 'replace'))
     skin = re.search(r'\{skin "([^"]+)"', br)
-    if not skin: return []
-    d = pk.base.get(('hum', skin.group(1).lower()))
+    d = skin and pk.base.get(('hum', skin.group(1).lower()))
     if not d: return []
     parts, bn = entity_parts(pk, 'hum', d, None, offset)
-    world = {k: v[0] for k, v in bn.items()}
+    rest = {k: v[0] for k, v in bn.items()}
+    anm = pk.anim(IDLE, variant * 45)
+    posed = {}
+    for name, v in bn.items():                       # parents come first
+        R, t = v[3]; pos, rot = anm.get(name, (None, None))
+        local = (rot or R, list(pos) if pos else t)
+        posed[name] = _compose(local, posed[v[2]]) if v[2] in posed else local
+    parts = [p[:5] + ((rest, posed),) for p in parts]
     helm = re.search(r'\{head\s+"?([\w.\-]+)"?\}', br)
-    if helm and ('inv', helm.group(1).lower()) in pk.base and 'head' in world:
-        parts += entity_parts(pk, 'inv', pk.base[('inv', helm.group(1).lower())], world['head'], offset)[0]
-    gun = re.search(r'\{item "([\w\-]+)[^"]*"\s+filling', br) or re.search(r'\{item "([\w\-]+)"\s*\}', br)
-    if gun and ('inv', gun.group(1).lower()) in pk.base and 'gun_back' in world:
-        parts += entity_parts(pk, 'inv', pk.base[('inv', gun.group(1).lower())], world['gun_back'], offset)[0]
+    if helm and ('inv', helm.group(1).lower()) in pk.base and 'head' in posed:
+        parts += entity_parts(pk, 'inv', pk.base[('inv', helm.group(1).lower())], posed['head'], offset)[0]
+    # weapon in hands: the first loaded weapon, else the first item that is a weapon
+    items = [(m.group(1).lower(), bool(m.group(2))) for m in re.finditer(r'\{item "([\w\-]+)[^"]*"\s*(filling|filled)?', br)]
+    weapons = [n for n, _ in sorted(items, key=lambda x: not x[1]) if '/-weapon/' in pk.base.get(('inv', n), '') and 'grenade' not in n and 'knife' not in n]
+    if weapons and 'right_hand' in posed:
+        parts += entity_parts(pk, 'inv', pk.base[('inv', weapons[0])], posed['right_hand'], offset)[0]
     return parts
 
 def strip(t): return re.sub(r';[^\n]*', '', t)
@@ -229,7 +308,7 @@ def main():
             members = [u['unit_name'] for u in squads[uid]['units'] for _ in range(u.get('entity_count', 1))][:12]
             parts, cols = [], 6
             for n, name in enumerate(members):     # rows of six, 1.4 m apart (game units: 5 cm)
-                parts += soldier(pk, nat, name, era, (-(n // cols) * 28, (n % cols - (min(len(members), cols) - 1) / 2) * 28, 0))
+                parts += soldier(pk, nat, name, era, (-(n // cols) * 28, (n % cols - (min(len(members), cols) - 1) / 2) * 28, 0), n % 4)
         data = build(pk, parts) if parts else None
         if not data: failed.append(uid); continue
         with open(os.path.join(out_dir, uid + '.glb'), 'wb') as f: f.write(data)

@@ -59,7 +59,7 @@ def bones(mdl):
         t, last = [], 0
         for a, b in cut: t.append(body[last:a]); last = b
         return ''.join(t) + body[last:]
-    def walk(i, end, parent):
+    def walk(i, end, parent, pname=None):
         last = -1
         for m in BONE.finditer(mdl, i, end):
             st = m.start()
@@ -67,9 +67,10 @@ def bones(mdl):
             e = _blk(mdl, st); last = e
             own = own_text(mdl[m.end():e])
             tf = ''.join(x.group(0) for x in re.finditer(r'\{(?:matrix34|orientation|position)\s+[-\d.eE\s]+\}', own, re.I))
-            xf = _compose(_affine(tf) or ID, parent)
-            out[m.group(1)] = (xf, own)
-            walk(m.end(), e, xf)
+            local = _affine(tf) or ID
+            xf = _compose(local, parent)
+            out[m.group(1)] = (xf, own, pname, local)
+            walk(m.end(), e, xf, m.group(1))
     sk = mdl.lower().find('{skeleton')
     if sk >= 0: walk(sk + 1, _blk(mdl, sk), ID)
     return out

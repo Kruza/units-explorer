@@ -15,8 +15,9 @@ function setup() {
     canvasWrap.appendChild(renderer.domElement);
     scene = new THREE.Scene();
     scene.background = new THREE.Color(0x151515);
-    scene.add(new THREE.HemisphereLight(0xdddddd, 0x333333, 2.2));
-    const sun = new THREE.DirectionalLight(0xffffff, 2.2); sun.position.set(5, 8, 6); scene.add(sun);
+    scene.add(new THREE.HemisphereLight(0xffffff, 0x555555, 3.2));
+    scene.add(new THREE.AmbientLight(0xffffff, 1.2));
+    const sun = new THREE.DirectionalLight(0xffffff, 2.6); sun.position.set(5, 8, 6); scene.add(sun);
     const grid = new THREE.GridHelper(20, 20, 0x444444, 0x2a2a2a); scene.add(grid);
     camera = new THREE.PerspectiveCamera(40, 1, 0.05, 200);
     controls = new OrbitControls(camera, renderer.domElement);
@@ -42,7 +43,7 @@ window.open3D = (url, title) => {
         scene.add(current);
         const r = Math.max(size.x, size.y, size.z);
         controls.target.set(0, size.y / 2, 0);
-        camera.position.set(r * 1.1, r * 0.7, r * 1.3);
+        camera.position.set(r * 0.75, Math.max(size.y * 0.9, r * 0.35), r * 0.85);
         controls.autoRotate = true; controls.update();
         status.textContent = "Drag to rotate, scroll to zoom, right-drag to pan.";
     }, undefined, () => { status.textContent = 'No 3D model for this unit.'; });

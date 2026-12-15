@@ -305,6 +305,9 @@ def soldier(pk, nat, breed_name, era, offset, variant=0):
     posed = {}
     for name, v in bn.items():                       # parents come first
         R, t = v[3]; pos, rot = anm.get(name, (None, None))
+        if rot and _det(R) < 0:                      # mirrored bone (left leg): animations store a pure rotation, the mirror comes from the rest pose
+            cands = [[[-x if (i if rows else j) == k else x for j, x in enumerate(r)] for i, r in enumerate(rot)] for rows in (1, 0) for k in range(3)]
+            rot = min(cands, key=lambda M: sum((M[i][j] - R[i][j]) ** 2 for i in range(3) for j in range(3)))
         local = (rot or R, list(pos) if pos else t)
         posed[name] = _compose(local, posed[v[2]]) if v[2] in posed else local
     parts = [p[:5] + ((rest, posed),) for p in parts]
@@ -317,6 +320,8 @@ def soldier(pk, nat, breed_name, era, offset, variant=0):
     if weapons and 'right_hand' in posed:
         parts += entity_parts(pk, 'inv', pk.base[('inv', weapons[0])], posed['right_hand'], offset, lod=HUMAN_LOD)[0]
     return parts
+
+def _det(R): return R[0][0] * (R[1][1] * R[2][2] - R[1][2] * R[2][1]) - R[0][1] * (R[1][0] * R[2][2] - R[1][2] * R[2][0]) + R[0][2] * (R[1][0] * R[2][1] - R[1][1] * R[2][0])
 
 def strip(t): return re.sub(r';[^\n]*', '', t)
 

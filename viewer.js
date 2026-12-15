@@ -46,7 +46,7 @@ window.open3D = (url, title) => {
         const b = new THREE.Box3().setFromObject(current), size = b.getSize(new THREE.Vector3()), c = b.getCenter(new THREE.Vector3());
         current.position.sub(new THREE.Vector3(c.x, b.min.y, c.z));
         scene.add(current);
-        const r = Math.max(size.x, size.y, size.z);
+        const r = Math.max(size.x, size.y * 1.7, size.z);      // tall, narrow models (a single soldier) need more distance
         controls.target.set(0, size.y / 2, 0);
         camera.position.set(r * 0.75, Math.max(size.y * 0.9, r * 0.35), r * 0.85);
         controls.autoRotate = true; controls.update();

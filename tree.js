@@ -5,6 +5,7 @@
     const TREE = window.researchTree;
     const squadsData = (window.squadsData && (window.squadsData.squads || window.squadsData)) || {};
     const accuracyData = window.accuracyData || {};
+    const unitsData = window.unitsData || {};
     const IMG_DIR = 'img/' + TREE.code + '/';
     const STORE_KEY = 'researched_' + TREE.nation;
     const COL = 146, ROW = 172, EMPTY_ROW = 30, LEFT = 40, TOP = 40, CW = 112, CH = 140;
@@ -126,12 +127,24 @@
         tree.style.width = W + 'px'; tree.style.height = H + 'px';
         svg.setAttribute('width', W); svg.setAttribute('height', H);
 
+        const cell = {};
+        here.forEach(n => cell[n.x + ',' + n.y] = true);
         here.forEach(c => c.requires.forEach(pid => {
             if (!pos[pid]) return;
-            const a = pos[pid], b = pos[c.id];
-            const l = document.createElementNS('http://www.w3.org/2000/svg', 'line');
-            l.setAttribute('x1', a.x + CW / 2); l.setAttribute('y1', a.y + CH / 2);
-            l.setAttribute('x2', b.x + CW / 2); l.setAttribute('y2', b.y + CH / 2);
+            const P = nodes[pid], a = pos[pid], b = pos[c.id];
+            let d = `M${a.x + CW / 2},${a.y + CH / 2} L${b.x + CW / 2},${b.y + CH / 2}`;
+            const between = (lo, hi, f) => { for (let i = lo + 1; i < hi; i++) if (cell[f(i)]) return true; return false; };
+            if (P.x === c.x && between(Math.min(P.y, c.y), Math.max(P.y, c.y), i => c.x + ',' + i)) {
+                // same column with a card in between: go around through the gap on the left
+                const top = a.y < b.y ? a : b, bot = a.y < b.y ? b : a, gx = a.x - (COL - CW) / 2, cx = a.x + CW / 2;
+                d = `M${cx},${top.y + CH} L${gx},${top.y + CH + 16} L${gx},${bot.y - 16} L${cx},${bot.y}`;
+            } else if (P.y === c.y && between(Math.min(P.x, c.x), Math.max(P.x, c.x), i => i + ',' + c.y)) {
+                // same row with a card in between: go around through the gap above
+                const gy = a.y - (ROW - CH) / 2;
+                d = `M${a.x + CW / 2},${a.y} L${a.x + CW / 2},${gy} L${b.x + CW / 2},${gy} L${b.x + CW / 2},${b.y}`;
+            }
+            const l = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+            l.setAttribute('d', d);
             svg.appendChild(l);
             edges.push({ from: pid, to: c.id, el: l });
         }));
@@ -178,6 +191,7 @@
 
     const link = id => `<a href="#" data-go="${id}">${esc(fullName(nodes[id]))}</a>`;
     function renderInfo(need) {
+        info.classList.toggle('empty', !target);
         if (!target) {
             info.innerHTML = `<div class="strip">Unit</div><div class="hint">Click a unit to highlight what it requires and see the total cost.<br>
                 Right-click marks a unit as researched.<br>Double-click opens full unit stats.</div>`;
@@ -192,8 +206,47 @@
             <tr><th>Requires</th><td>${t.requires.filter(r => nodes[r]).map(link).join('<br>') || '-'}</td></tr>
             ${other.length ? `<tr><th>Other trees</th><td>${other.map(id => `${link(id)} <span class="cost">${nodes[id].cost}</span>`).join('<br>')}</td></tr>` : ''}</table>`;
         if (squadsData[target]) h += `<div class="sect">Squad</div>` + squadTable(squadsData[target]);
+        if (unitsData[target]) h += unitTable(unitsData[target]);
         info.innerHTML = `<div class="strip"><span>${esc(fullName(t))}</span><button data-act="clear">X</button></div><div class="body">${h}</div>
             ${squadsData[target] ? '<button class="wide" data-act="stats">Full unit stats...</button>' : ''}`;
+    }
+
+    // Vehicle / gun card: general data, armour, armament with penetration, ammunition
+    const SHELLS = { ap: 'AP', he: 'HE', aphe: 'APHE', aphebc: 'APHEBC', apcbc: 'APCBC', apcbche: 'APCBC-HE', apche: 'APC-HE', apbc: 'APBC', apc: 'APC',
+        apcr: 'APCR', hvap: 'HVAP', apds: 'APDS', heat: 'HEAT', heatb: 'HEAT', heatc: 'HEAT', smoke: 'Smoke' };
+    const shellName = t => SHELLS[t] || t.toUpperCase();
+    const weaponName = id => id.replace(/_/g, ' ').replace(/\b[a-z]/g, c => c.toUpperCase()).replace(/(\d)Mm\b/, '$1 mm');
+    function unitTable(u) {
+        const row = (k, v) => v === undefined || v === null || v === '' ? '' : `<tr><th>${k}</th><td>${v}</td></tr>`;
+        const m = u.mobility || {}, heavy = m.kind !== 'cannon';
+        let h = `<div class="sect">Unit</div><table>
+            ${row('Crew', u.crew)}
+            ${row('Deploy cost', u.mp ? u.mp + ' MP' : '')}
+            ${row('Speed', m.speed ? m.speed + ' km/h' + (m.reverse ? ` &middot; reverse ${m.reverse}` : '') : '')}
+            ${row('Weight', m.weight ? m.weight + (heavy ? ' t' : ' kg') : '')}
+            ${row('Engine', m.power ? m.power + ' hp' : '')}
+            ${row('Fuel', m.fuel ? m.fuel + ' l' + (m.range ? ` &middot; ${m.range} km` : '') : '')}
+        </table>`;
+        if (u.armor) h += `<div class="sect">Armour (mm)</div><table>${u.armor.map(a =>
+            row(a.part, a.max === a.min ? a.max : `${a.max} <span style="color:#888">thickest &middot; ${a.min} thinnest</span>`)).join('')}</table>`;
+        const ammo = u.ammo || [], shells = ammo.filter(a => a.kind === 'shell'), small = ammo.filter(a => a.kind !== 'shell');
+        (u.weapons || []).forEach((w, i) => {
+            const main = i === 0 && (w.pens || w.reload || w.range);
+            h += `<div class="sect">${main ? 'Main weapon' : i === 0 ? 'Weapon' : 'Secondary'}: ${esc(weaponName(w.id))}</div><table>
+                ${row('Calibre', w.calibre ? w.calibre + ' mm' : '')}
+                ${row('Range', w.range ? w.range + ' m' + (w.indirect ? ' (indirect fire)' : '') : '')}
+                ${row('Reload', w.reload ? w.reload + ' s' : '')}
+            </table>`;
+            if (i === 0 && shells.length) {
+                const dists = [...new Set(Object.values(w.pens || {}).flat().map(p => p[0]))].sort((a, b) => a - b);
+                h += `<table class="pen"><tr><th>Shell</th><th>Rounds</th>${dists.map(d => `<th>${d} m</th>`).join('')}</tr>` + shells.map(a => {
+                    const pen = (w.pens || {})[a.type] || [];
+                    return `<tr><td>${shellName(a.type)}</td><td>${a.count}</td>${dists.map(d => { const p = pen.find(x => x[0] === d); return `<td>${p ? p[1] : '-'}</td>`; }).join('')}</tr>`;
+                }).join('') + `</table>${dists.length ? '<div class="note">Penetration in mm at each distance.</div>' : ''}`;
+            }
+        });
+        if (small.length) h += `<div class="sect">Other ammunition</div><table>${small.map(a => row(esc(a.type.replace(/_/g, ' ')), a.count + ' rounds')).join('')}</table>`;
+        return h;
     }
 
     function squadTable(sq) {

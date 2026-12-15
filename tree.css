@@ -24,6 +24,10 @@ body { margin: 0; background: #111; color: #ddd; font: 12px Arial, Helvetica, sa
 #info table { border-collapse: collapse; width: 100%; margin-bottom: 8px; }
 #info th, #info td { border-bottom: 1px solid #333; padding: 3px 4px; text-align: left; vertical-align: top; }
 #info th { color: #999; font-weight: normal; width: 80px; }
+#info table.pen th, #info table.pen td { text-align: right; width: auto; padding: 3px 4px; }
+#info table.pen th { color: #999; }
+#info table.pen th:first-child, #info table.pen td:first-child { text-align: left; color: #ddd; }
+#info .note { color: #777; font-size: 11px; margin: -4px 0 8px; }
 #info .sect { font-weight: bold; color: #fff; margin: 8px 0 3px; }
 #info a { color: #ddd; }
 #info a:hover { color: #ff3b3b; }
@@ -35,9 +39,9 @@ body { margin: 0; background: #111; color: #ddd; font: 12px Arial, Helvetica, sa
 #main { margin-left: 271px; }
 #tree { position: relative; user-select: none; }
 #edges { position: absolute; left: 0; top: 0; pointer-events: none; }
-#edges line { stroke: #4a4a4a; stroke-width: 1; }
-#edges line.path { stroke: #9c8038; stroke-width: 2; }
-#edges line.faded { stroke: #2a2a2a; }
+#edges path { fill: none; stroke: #4a4a4a; stroke-width: 1; }
+#edges path.path { stroke: #9c8038; stroke-width: 2; }
+#edges path.faded { stroke: #2a2a2a; }
 
 .card { position: absolute; width: 112px; height: 140px; cursor: pointer; background: #000; outline: 1px solid #555; }
 .card .portrait { position: absolute; inset: 0; width: 100%; height: 100%; filter: brightness(0.55) saturate(0.6); }
@@ -77,3 +81,11 @@ table.stats tr:nth-child(even) td { background: #222; }
 .perks-list { text-align: left; margin: 0; padding-left: 15px; font-size: 11px; color: #7fbf5a; }
 .icon-img { max-height: 36px; }
 .weapon-name { font-size: 11px; color: #aaa; display: block; margin-top: 3px; }
+
+/* ---- phones: navigation on top, unit card as a bottom sheet ---- */
+@media (max-width: 800px) {
+    #sidebar { position: static; width: auto; border-right: 0; display: block; }
+    #main { margin-left: 0; overflow-x: auto; }
+    #info { position: fixed; left: 0; right: 0; bottom: 0; max-height: 45vh; z-index: 1500; background: #1c1c1c; border-top: 1px solid #555; }
+    #info.empty { display: none; }
+}

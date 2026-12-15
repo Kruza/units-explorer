@@ -4,16 +4,16 @@
 Usage: python3 tools/extract_models.py "<game dir>" <nation> [repo dir]
 Run extract_tree.py and extract_units.py first. Writes models/<nation>/<unit>.glb.
 Reads the GEM2 .ply meshes (EPLY), places them with the bone transforms from the .mdl,
-and embeds the diffuse texture (downscaled JPEG). Uses the lower-detail LOD when there is one.
+and embeds the diffuse texture (downscaled WebP, with the alpha cut-out where the game material uses one). Uses the lower-detail LOD when there is one.
 """
 import sys, os, re, io, json, struct, zipfile, posixpath, math
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from armor import _blk, bones, _compose
 from PIL import Image
 
-TEX_SIZE = 512
+TEX_SIZE = int(os.environ.get('TEX_SIZE', 1024))
 HUMAN_LOD = int(os.environ.get('HUMAN_LOD', '1'))      # soldiers: the game's first reduced-detail meshes
-HUMAN_TEX = 1024
+HUMAN_TEX = int(os.environ.get("HUMAN_TEX", 1024))
 SCALE = 20          # game units are 5 cm
 SKIP = re.compile(r'enumerator|number|hole|fx|_broken|_destroyed|crash', re.I)
 
@@ -93,7 +93,7 @@ def glb(groups):
         while len(bins) % 4: bins.append(0)
         views.append({'buffer': 0, 'byteOffset': len(bins), 'byteLength': len(data), **({'target': target} if target else {})})
         bins.extend(data); return len(views) - 1
-    prims = []
+    prims = []; webp = False
     for tex, P, N, U, I in groups:
         if not I: continue
         lo = [min(p[k] for p in P) for k in range(3)]; hi = [max(p[k] for p in P) for k in range(3)]
@@ -105,7 +105,11 @@ def glb(groups):
         ii = len(accs); accs.append({'bufferView': add(struct.pack('<%d%s' % (len(I), 'I' if big else 'H'), *I), 34963), 'componentType': 5125 if big else 5123, 'count': len(I), 'type': 'SCALAR'})
         mat = {'pbrMetallicRoughness': {'metallicFactor': 0.1, 'roughnessFactor': 0.85}, 'doubleSided': True}
         if tex and U:
-            imgs.append({'bufferView': add(tex), 'mimeType': 'image/jpeg'}); texs.append({'source': len(imgs) - 1})
+            data, mime, cut = tex
+            imgs.append({'bufferView': add(data), 'mimeType': mime})
+            if mime == 'image/webp': texs.append({'extensions': {'EXT_texture_webp': {'source': len(imgs) - 1}}}); webp = True
+            else: texs.append({'source': len(imgs) - 1})
+            if cut is not None: mat['alphaMode'] = 'MASK'; mat['alphaCutoff'] = cut
             mat['pbrMetallicRoughness']['baseColorTexture'] = {'index': len(texs) - 1}
         else:
             mat['pbrMetallicRoughness']['baseColorFactor'] = [0.45, 0.45, 0.42, 1]
@@ -116,6 +120,7 @@ def glb(groups):
           'nodes': [{'mesh': 0}], 'meshes': [{'primitives': prims}], 'buffers': [{'byteLength': len(bins)}],
           'bufferViews': views, 'accessors': accs, 'materials': mats}
     if texs: js.update(textures=texs, images=imgs, samplers=[{}])
+    if webp: js.update(extensionsUsed=['EXT_texture_webp'], extensionsRequired=['EXT_texture_webp'])
     j = json.dumps(js, separators=(',', ':')).encode()
     j += b' ' * (-len(j) % 4)
     return struct.pack('<III', 0x46546C67, 2, 12 + 8 + len(j) + 8 + len(bins)) + struct.pack('<II', len(j), 0x4E4F534A) + j + struct.pack('<II', len(bins), 0x004E4942) + bytes(bins)
@@ -146,7 +151,8 @@ class Paks:
         if (mtl_path, size) in self.tex_cache: return self.tex_cache[(mtl_path, size)]
         jpg = None
         if self.has(k, mtl_path):
-            m = re.search(r'\{diffuse\s+"([^"]+)"', self.read(k, mtl_path).decode('latin1'))
+            mtl_text = self.read(k, mtl_path).decode('latin1')
+            m = re.search(r'\{diffuse\s+"([^"]+)"', mtl_text)
             data = None
             if m and m.group(1).startswith('$/'):                # shared texture archives
                 p = m.group(1)[2:].lstrip('/').lower() + '.dds'
@@ -159,8 +165,19 @@ class Paks:
                     if self.has(k, p): data = self.read(k, p); break
             if data:
                 try:
-                    im = Image.open(io.BytesIO(data)).convert('RGB'); im.thumbnail((size, size))
-                    buf = io.BytesIO(); im.save(buf, 'JPEG', quality=80); jpg = buf.getvalue()
+                    im = Image.open(io.BytesIO(data)); cut = None
+                    bm = re.search(r'\{blend\s+(\w+)', mtl_text)
+                    if bm and bm.group(1) == 'test' and 'A' in im.getbands():      # alpha-tested material: the texture has cut-out parts
+                        rm = re.search(r'\{alpharef\s+([\d.]+)', mtl_text, re.I)
+                        ref = float(rm.group(1)) if rm else 127.0
+                        hist = im.getchannel('A').histogram()
+                        if sum(hist[:int(ref)]) > 0.003 * im.size[0] * im.size[1]: cut = round(ref / 255, 3)
+                    if cut is not None:
+                        im = im.convert('RGBA'); im.thumbnail((size, size), Image.LANCZOS)
+                        buf = io.BytesIO(); im.save(buf, 'WEBP', quality=82, method=4, exact=False); jpg = (buf.getvalue(), 'image/webp', cut)
+                    else:
+                        im = im.convert('RGB'); im.thumbnail((size, size), Image.LANCZOS)
+                        buf = io.BytesIO(); im.save(buf, 'WEBP', quality=82, method=4); jpg = (buf.getvalue(), 'image/webp', None)
                 except Exception:
                     pass
         self.tex_cache[(mtl_path, size)] = jpg; return jpg
@@ -224,7 +241,15 @@ def build(pk, parts, tex_size=TEX_SIZE):
                     g[1].append((q[0] / L, q[2] / L, -q[1] / L))
                 if U: g[2].append(U[v])
             tri = [remap[v] for v in I]
-            if flip:
+            if N and len(g[1]) == len(g[0]):                                                   # wind every triangle to agree with its vertex normals (mirrored parts and bones come out reversed)
+                GP, GN = g[0], g[1]
+                for c in range(0, len(tri) - 2, 3):
+                    i0, i1, i2 = tri[c], tri[c + 1], tri[c + 2]; A, B, C = GP[i0], GP[i1], GP[i2]
+                    ux, uy, uz = B[0] - A[0], B[1] - A[1], B[2] - A[2]; vx, vy, vz = C[0] - A[0], C[1] - A[1], C[2] - A[2]
+                    n0, n1, n2 = GN[i0], GN[i1], GN[i2]
+                    if (uy * vz - uz * vy) * (n0[0] + n1[0] + n2[0]) + (uz * vx - ux * vz) * (n0[1] + n1[1] + n2[1]) + (ux * vy - uy * vx) * (n0[2] + n1[2] + n2[2]) < 0:
+                        tri[c + 1], tri[c + 2] = i2, i1
+            elif flip:
                 for c in range(0, len(tri) - 2, 3): tri[c + 1], tri[c + 2] = tri[c + 2], tri[c + 1]
             g[3].extend(tri)
     if not groups: return None

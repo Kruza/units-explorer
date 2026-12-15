@@ -13,6 +13,11 @@
     const nodes = {};
     TREE.nodes.forEach(n => nodes[n.id] = n);
     const all = Object.values(nodes);
+    // A requirement that is already needed by another requirement of the same unit is implied
+    // (e.g. 1st AD Rifle Squad (mech) needs M3 Halftrack, which itself needs 1st AD Rifle Squad).
+    const ancCache = {};
+    const ancestorsOf = id => ancCache[id] || (ancCache[id] = new Set((nodes[id] ? nodes[id].requires : []).flatMap(r => [r, ...ancestorsOf(r)])));
+    all.forEach(n => n.direct = n.requires.filter(r => !n.requires.some(o => o !== r && ancestorsOf(o).has(r))));
     const pageById = {};
     TREE.pages.forEach(p => pageById[p.id] = p);
 
@@ -23,7 +28,7 @@
     const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
     function nameParts(n) {
         const sq = squadsData[n.id];
-        const raw = sq ? sq.localized_name : (n.name || n.id);
+        const raw = sq && !/^\w+_\w+$/.test(sq.localized_name) ? sq.localized_name : (n.name || n.id);   // some squads have no name in the stats file
         const m = raw.match(/^\((\d\+?)\)\s*(.*)$/);
         return m ? { grade: '(' + m[1] + ')', name: m[2] } : { grade: '', name: raw };
     }
@@ -136,7 +141,7 @@
 
         const cell = {};
         here.forEach(n => cell[n.x + ',' + n.y] = true);
-        here.forEach(c => c.requires.forEach(pid => {
+        here.forEach(c => c.direct.forEach(pid => {
             if (!pos[pid]) return;
             const P = nodes[pid], a = pos[pid], b = pos[c.id];
             let d = `M${a.x + CW / 2},${a.y + CH / 2} L${b.x + CW / 2},${b.y + CH / 2}`;
@@ -159,12 +164,12 @@
         here.forEach(n => {
             const el = document.createElement('div'), parts = nameParts(n), sq = squadsData[n.id];
             const men = sq ? sq.units.reduce((s, x) => s + (x.entity_count || 1), 0) : 0;
-            const ext = n.requires.filter(r => nodes[r] && nodes[r].page !== page);
+            const ext = n.direct.filter(r => nodes[r] && nodes[r].page !== page);
             el.className = 'card';
             el.dataset.id = n.id;
             el.style.left = pos[n.id].x + 'px'; el.style.top = pos[n.id].y + 'px';
             el.title = fullName(n) + (sq ? `\n${men} men` : '') + `\nCost: ${n.cost} RP` +
-                (n.requires.length ? '\nRequires: ' + n.requires.map(r => nodes[r] ? fullName(nodes[r]) : r).join(' + ') : '');
+                (n.direct.length ? '\nRequires: ' + n.direct.map(r => nodes[r] ? fullName(nodes[r]) : r).join(' + ') : '');
             el.innerHTML = `<img class="portrait" src="${IMG_DIR}${n.id}.jpg" alt="" onerror="this.remove()">
                 <div class="title">${parts.grade ? `<span class="g">${parts.grade}</span> ` : ''}${esc(parts.name)}</div>
                 ${ext.length ? `<div class="ext" title="Also requires: ${esc(ext.map(r => fullName(nodes[r])).join(' + '))}">+ ${esc(pageById[nodes[ext[0]].page].name.split(/[ ,&]/)[0])}</div>` : ''}
@@ -210,11 +215,12 @@
         const other = todo.filter(id => nodes[id].page !== t.page);
         let h = `<div class="total"><b>${sum(todo)}</b> ${rp} to unlock${sum(todo) !== sum(ids) ? ` <span style="color:#777">(${sum(ids)} from scratch)</span>` : ''}</div><table>
             <tr><th>Own cost</th><td><span class="cost">${t.cost}</span></td></tr>
-            <tr><th>Requires</th><td>${t.requires.filter(r => nodes[r]).map(link).join('<br>') || '-'}</td></tr>
+            <tr><th>Requires</th><td>${t.direct.filter(r => nodes[r]).map(link).join('<br>') || '-'}</td></tr>
             ${other.length ? `<tr><th>Other trees</th><td>${other.map(id => `${link(id)} <span class="cost">${nodes[id].cost}</span>`).join('<br>')}</td></tr>` : ''}</table>`;
         if (squadsData[target]) h += `<div class="sect">Squad</div>` + squadTable(squadsData[target]);
         if (unitsData[target]) h += unitTable(unitsData[target]);
         info.innerHTML = `<div class="strip"><span>${esc(fullName(t))}</span><button data-act="clear">X</button></div><div class="body">${h}</div>
+            ${unitsData[target] && unitsData[target].mobility ? '<button class="wide" data-act="3d">3D view</button>' : ''}
             ${squadsData[target] ? '<button class="wide" data-act="stats">Full unit stats...</button>' : ''}`;
     }
 
@@ -235,14 +241,13 @@
         </table>`;
         if (u.armor && !Array.isArray(u.armor)) {
             const dirs = ['front', 'side', 'rear', 'top'];
-            h += `<div class="sect">Armour</div><table class="armor"><tr><th></th>${dirs.map(d => `<th>${d[0].toUpperCase() + d.slice(1)}</th>`).join('')}</tr>` +
-                Object.entries(u.armor).map(([part, f]) => `<tr><td>${esc(part)}</td>${dirs.map(d => {
+            const parts = Object.entries(u.armor).filter(([p]) => p !== 'Shields & skirts' || Object.keys(u.armor).length === 1);
+            h += `<div class="sect">Armour (mm)</div><table class="armor"><tr><th></th>${dirs.map(d => `<th>${d[0].toUpperCase() + d.slice(1)}</th>`).join('')}</tr>` +
+                parts.map(([part, f]) => `<tr><td>${esc(part === 'Shields & skirts' ? 'Shield' : part)}</td>${dirs.map(d => {
                     const x = f[d];
-                    if (!x) return '<td>-</td>';
-                    const tip = `${x.mm} mm plate, ${x.angle}\u00b0 impact angle, covers ${x.share}% of the ${d} silhouette.\nTypical line-of-sight ${x.los} mm, weakest ${x.weakest} mm.`;
-                    return `<td title="${tip}"><b>${x.mm}</b><br><span class="eff">${x.angle}\u00b0 &middot; ${x.los}</span></td>`;
+                    return x ? `<td title="${x.mm} mm plate at ${x.angle}\u00b0, weakest spot ${x.weakest} mm">${x.los}</td>` : '<td>-</td>';
                 }).join('')}</tr>`).join('') +
-                `</table><div class="note">Bold: main plate in mm. Below: impact angle for a level shot &middot; typical effective thickness in mm (slope and cast-steel factor included). Hover for the weakest spot.</div>`;
+                `</table><div class="note">Effective thickness a level shot has to go through, slope included. Hover for plate and weakest spot.</div>`;
         }
         const ammo = u.ammo || [], shells = ammo.filter(a => a.kind === 'shell'), small = ammo.filter(a => a.kind !== 'shell');
         (u.weapons || []).forEach((w, i) => {
@@ -317,7 +322,10 @@
         const a = e.target.closest('a[data-go]');
         if (a) { e.preventDefault(); go(nodes[a.dataset.go].page, a.dataset.go); return; }
         const b = e.target.closest('button');
-        if (b) b.dataset.act === 'stats' ? openSquadDetails(target) : (target = null, refresh());
+        if (!b) return;
+        if (b.dataset.act === 'stats') openSquadDetails(target);
+        else if (b.dataset.act === '3d') window.open3D && window.open3D(`models/${TREE.code}/${target}.glb`, fullName(nodes[target]));
+        else { target = null; refresh(); }
     });
 
     // ---------- card interaction ----------

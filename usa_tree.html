@@ -15,6 +15,14 @@
 </div>
 <div id="main"><div id="tree"><svg id="edges"></svg></div></div>
 
+<div id="viewer-box">
+    <div id="viewer-panel">
+        <div class="strip"><span id="viewer-name"></span><button id="viewer-close">X</button></div>
+        <div id="viewer-canvas"></div>
+        <div id="viewer-status"></div>
+    </div>
+</div>
+
 <div id="modal-overlay">
     <div id="modal-box">
         <div id="modal-title"><span id="modal-name"></span><button id="close-btn">X</button></div>
@@ -30,5 +38,8 @@
 <script src="doota/units_usa.js"></script>
 <script src="doota/data_accuracy.js"></script>
 <script src="tree.js"></script>
+<script type="importmap">{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/" } }</script>
+<script type="module" src="viewer.js"></script>
 </body>
 </html>

@@ -31,7 +31,6 @@ body { margin: 0; background: #111; color: #ddd; font: 12px Arial, Helvetica, sa
 #info table.pen th:first-child, #info table.pen td:first-child { text-align: left; color: #ddd; }
 #info table.armor th, #info table.armor td { text-align: center; width: auto; }
 #info table.armor td:first-child { text-align: left; color: #999; }
-#info table.armor .eff { color: #888; font-size: 11px; }
 #info .note { color: #777; font-size: 11px; margin: -4px 0 8px; }
 #info .sect { font-weight: bold; color: #fff; margin: 8px 0 3px; }
 #info a { color: #ddd; }
@@ -94,3 +93,13 @@ table.stats tr:nth-child(even) td { background: #222; }
     #info { position: fixed; left: 0; right: 0; bottom: 0; max-height: 45vh; z-index: 1500; background: #1c1c1c; border-top: 1px solid #555; }
     #info.empty { display: none; }
 }
+
+/* ---- 3D viewer ---- */
+#viewer-box { position: fixed; inset: 0; background: rgba(0,0,0,0.8); display: none; justify-content: center; align-items: center; z-index: 3500; }
+#viewer-box.active { display: flex; }
+#viewer-panel { background: #1c1c1c; border: 1px solid #555; width: min(900px, 94vw); }
+#viewer-canvas { height: min(560px, 70vh); }
+#viewer-status { padding: 6px 10px; color: #999; font-size: 11px; border-top: 1px solid #333; }
+#viewer-close { background: none; border: 0; color: #aaa; font: bold 13px Arial, sans-serif; cursor: pointer; }
+#viewer-close:hover { color: #ff3b3b; }
+#info button.wide + button.wide { border-top: 1px solid #1c1c1c; }

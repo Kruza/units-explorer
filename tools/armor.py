@@ -39,12 +39,13 @@ def _compose(a, b):
 ID = ([[1, 0, 0], [0, 1, 0], [0, 0, 1]], [0, 0, 0])
 
 def skeleton(mdl):
-    world, spans = {}, []
+    world = {}
     def walk(i, end, parent):
+        last = -1
         for m in re.finditer(r'\{bone "(\w+)"', mdl[i:end]):
             st = i + m.start()
-            if any(a <= st < b for a, b in spans): continue
-            e = _blk(mdl, st); spans.append((st, e))
+            if st < last: continue                    # inside a sibling already handled (it recurses itself)
+            e = _blk(mdl, st); last = e
             world[m.group(1)] = _compose(_affine(mdl[st + len(m.group(0)):e]) or ID, parent)
             walk(st + len(m.group(0)), e, world[m.group(1)])
     sk = mdl.find('{skeleton')

@@ -8,7 +8,7 @@ and embeds the diffuse texture (downscaled JPEG). Uses the lower-detail LOD when
 """
 import sys, os, re, io, json, struct, zipfile, posixpath, math
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from armor import _blk, _affine, _compose, ID
+from armor import _blk, bones
 from PIL import Image
 
 TEX_SIZE = 512
@@ -21,6 +21,9 @@ def read_ply(b):
     while i + 4 <= len(b):
         tag = b[i:i + 4]; i += 4
         if tag == b'BNDS': i += 24
+        elif tag == b'SKIN':                                    # skinned mesh (tracks): list of bone names
+            n = struct.unpack_from('<I', b, i)[0]; i += 4
+            for _ in range(n): i += 1 + b[i]
         elif tag == b'MESH':
             _, first, count, _ = struct.unpack_from('<4I', b, i); i += 16 + 4
             n = b[i]; mat = b[i + 1:i + 1 + n].decode('latin1'); i += 1 + n
@@ -31,15 +34,20 @@ def read_ply(b):
         elif tag == b'INDX':
             n = struct.unpack_from('<I', b, i)[0]; i += 4
             idx = struct.unpack_from('<%dH' % n, b, i); i += 2 * n
-        elif tag == b'SKIN':
-            break          # skinned parts (crew etc.) are not needed
         else:
             break
     if not verts or not idx: return []
     n, stride, off = verts
     pos = [struct.unpack_from('<3f', b, off + k * stride) for k in range(n)]
-    nrm = [struct.unpack_from('<3f', b, off + k * stride + 12) for k in range(n)] if stride >= 24 else None
-    uv = [struct.unpack_from('<2f', b, off + k * stride + 24) for k in range(n)] if stride >= 32 else None
+    # normals follow the position, after skin weights if there are any: pick the offset where they are unit length
+    nofs = None
+    for o in range(12, stride - 11, 4):
+        sample = [struct.unpack_from('<3f', b, off + k * stride + o) for k in range(0, n, max(1, n // 50))]
+        if all(0.95 < math.sqrt(sum(c * c for c in v)) < 1.05 for v in sample):
+            nofs = o; break
+    nrm = [struct.unpack_from('<3f', b, off + k * stride + nofs) for k in range(n)] if nofs is not None else None
+    uofs = (nofs + 12) if nofs is not None else None
+    uv = [struct.unpack_from('<2f', b, off + k * stride + uofs) for k in range(n)] if uofs is not None and uofs + 8 <= stride else None
     out = []
     for mat, first, count in meshes or [('', 0, len(idx) // 3)]:
         out.append((mat, pos, nrm, uv, idx[first * 3:(first + count) * 3]))
@@ -48,30 +56,15 @@ def read_ply(b):
 def mdl_parts(mdl):
     """-> list of (ply file, affine to vehicle space)"""
     parts = []
-    def view(body):
-        lod = re.search(r'\{LODView(.*)', body, re.S)
-        names = re.findall(r'\{VolumeView "([^"]+\.ply)"', body[:lod.start()] if lod else body)
+    for name, (xf, own) in bones(mdl).items():
+        if SKIP.search(name): continue
+        lod = re.search(r'\{LODView', own, re.I)
+        plain = own[:lod.start()] + own[_blk(own, lod.start()) + 1:] if lod else own
+        files = re.findall(r'\{VolumeView "([^"]+\.ply)"', plain, re.I)
         if lod:
-            b = lod.group(1)[:_blk('{' + lod.group(1), 0)]
-            alts = re.findall(r'\{VolumeView "([^"]+\.ply)"', b)
-            if alts: names.append(alts[1] if len(alts) > 1 else alts[0])     # lower-detail LOD
-        return names
-    def walk(i, end, parent):
-        last = -1
-        for m in re.finditer(r'\{bone "(\w+)"', mdl[i:end]):
-            st = i + m.start()
-            if st < last: continue                    # inside a sibling already handled (it recurses itself)
-            e = _blk(mdl, st); last = e
-            body = mdl[st + len(m.group(0)):e]
-            xf = _compose(_affine(body) or ID, parent)
-            own = body
-            for c in re.finditer(r'\{bone "', body):            # cut child bones out of this bone's own text
-                own = own.replace(body[c.start():_blk(body, c.start()) + 1], '')
-            if not SKIP.search(m.group(1)):
-                for f in view(own): parts.append((f, xf))
-            walk(st + len(m.group(0)), e, xf)
-    sk = mdl.find('{skeleton')
-    if sk >= 0: walk(sk + 1, _blk(mdl, sk), ID)
+            alts = re.findall(r'\{VolumeView "([^"]+\.ply)"', own[lod.start():_blk(own, lod.start())], re.I)
+            if alts: files.append(alts[1] if len(alts) > 1 else alts[0])     # lower-detail LOD
+        parts += [(f, xf) for f in files]
     return parts
 
 def glb(groups):

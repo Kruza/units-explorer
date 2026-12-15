@@ -46,22 +46,41 @@ def _compose(a, b):
 
 ID = ([[1, 0, 0], [0, 1, 0], [0, 0, 1]], [0, 0, 0])
 
-def skeleton(mdl):
-    world = {}
+BONE = re.compile(r'\{bone(?:\s+\w+)?\s+"(\w+)"', re.I)       # {bone "x"  or  {bone revolute "x"
+
+def bones(mdl):
+    """name -> (affine to vehicle space, the bone's own text without child bones / animation blocks)"""
+    out = {}
+    def own_text(body):
+        cut = []
+        for m in re.finditer(r'\{(bone|animation)\b', body, re.I):
+            if any(a <= m.start() < b for a, b in cut): continue
+            cut.append((m.start(), _blk(body, m.start()) + 1))
+        t, last = [], 0
+        for a, b in cut: t.append(body[last:a]); last = b
+        return ''.join(t) + body[last:]
     def walk(i, end, parent):
         last = -1
-        for m in re.finditer(r'\{bone "(\w+)"', mdl[i:end]):
-            st = i + m.start()
+        for m in BONE.finditer(mdl, i, end):
+            st = m.start()
             if st < last: continue                    # inside a sibling already handled (it recurses itself)
             e = _blk(mdl, st); last = e
-            world[m.group(1)] = _compose(_affine(mdl[st + len(m.group(0)):e]) or ID, parent)
-            walk(st + len(m.group(0)), e, world[m.group(1)])
-    sk = mdl.find('{skeleton')
+            own = own_text(mdl[m.end():e])
+            tf = ''.join(x.group(0) for x in re.finditer(r'\{(?:matrix34|orientation|position)\s+[-\d.eE\s]+\}', own, re.I))
+            xf = _compose(_affine(tf) or ID, parent)
+            out[m.group(1)] = (xf, own)
+            walk(m.end(), e, xf)
+    sk = mdl.lower().find('{skeleton')
     if sk >= 0: walk(sk + 1, _blk(mdl, sk), ID)
+    return out
+
+def skeleton(mdl):
+    """volume name -> affine to vehicle space"""
+    world = {k: v[0] for k, v in bones(mdl).items()}
     vols = {}
-    for m in re.finditer(r'\{volume "(\w+)"', mdl):
+    for m in re.finditer(r'\{volume "(\w+)"', mdl, re.I):
         b = mdl[m.start():_blk(mdl, m.start())]
-        bone = re.search(r'\{bone "(\w+)"', b)
+        bone = re.search(r'\{bone "(\w+)"', b, re.I)
         tf = ''.join(x.group(0) for x in re.finditer(r'\{(?:matrix34|orientation|position)\s+[-\d.eE\s]+\}', b, re.I))
         local = _affine(tf) or ID
         vols[m.group(1)] = _compose(local, world.get(bone.group(1), ID)) if bone else local
@@ -140,12 +159,12 @@ def vehicle_armor(mdl_text, ext_texts, read_bytes):
     for t in ext_texts:
         for m in re.finditer(r'\{volume "(\w+)"', t, re.I):
             body = t[m.start():_blk(t, m.start()) + 1]
-            th = re.search(r'\{thickness ([\d.]+)', body)
+            th = re.search(r'\{thickness\s+([\d.]+)', body)
             if not th: continue
-            faces = {k.lower(): float(v) for k, v in re.findall(r'\{(front|rear|top|bottom|left|right) ([\d.]+)\}', body, re.I)}
-            mat = re.search(r'\{(\w*(?:steel|armou?r)\w*) ([\d.]+)\}', body, re.I)   # e.g. {CastSteel 0.8063}
+            faces = {k.lower(): float(v) for k, v in re.findall(r'\{(front|rear|top|bottom|left|right)\s+([\d.]+)\}', body, re.I)}
+            mat = re.search(r'\{(\w*(?:steel|armou?r)\w*)\s+([\d.]+)\}', body, re.I)   # e.g. {CastSteel 0.8063}
             spec[m.group(1)] = (float(th.group(1)), faces, float(mat.group(2)) if mat else 1.0)
-        for name, mm in re.findall(r'\("shield(?:_group)?" args "(\w+)" ([\d.]+)', t):
+        for name, mm in re.findall(r'\("shield(?:_group)?"\s+args\s+"(\w+)"\s+([\d.]+)', t):
             spec.setdefault(name, (float(mm), {}, 1.0))
     xf = skeleton(mdl_text)
     plates = []

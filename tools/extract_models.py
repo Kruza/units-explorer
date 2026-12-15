@@ -153,17 +153,18 @@ def entity_parts(pk, k, def_path, xf=None, offset=(0, 0, 0)):
     text = pk.read(k, posixpath.join(folder, mdl)).decode('utf-8', 'replace')
     out = []
     for ply, a in mdl_parts(text):
-        out.append((k, posixpath.normpath(posixpath.join(folder, ply)), _compose(a, xf) if xf else a, offset))
+        out.append((k, posixpath.normpath(posixpath.join(folder, ply)), _compose(a, xf) if xf else a, offset, folder))
     return out, bones(text)
 
 def build(pk, parts):
     """parts -> glb bytes (or None)"""
     groups = {}
-    for k, path, (R, t), off in parts:
+    for k, path, (R, t), off, own_dir in parts:
         if not pk.has(k, path): continue
         flip = (R[0][0] * (R[1][1] * R[2][2] - R[1][2] * R[2][1]) - R[0][1] * (R[1][0] * R[2][2] - R[1][2] * R[2][0]) + R[0][2] * (R[1][0] * R[2][1] - R[1][1] * R[2][0])) < 0
         for mat, P, N, U, I in read_ply(pk.read(k, path)):
-            mtl = posixpath.join(posixpath.dirname(path), mat)
+            mtl = posixpath.join(own_dir, mat)                         # the entity's own material (uniform variant) first
+            if not pk.has(k, mtl): mtl = posixpath.join(posixpath.dirname(path), mat)
             g = groups.setdefault((k, mtl), ([], [], [], []))
             base = len(g[0]); used = sorted(set(I)); remap = {v: n + base for n, v in enumerate(used)}
             for v in used:

@@ -1,0 +1,327 @@
+// Research tree engine, shared by every nation page.
+// Needs: window.NATIONS (doota/nations.js), window.researchTree (doota/tree_<code>.js),
+// optional window.squadsData and window.accuracyData for squad stats.
+(() => {
+    const TREE = window.researchTree;
+    const squadsData = (window.squadsData && (window.squadsData.squads || window.squadsData)) || {};
+    const accuracyData = window.accuracyData || {};
+    const IMG_DIR = 'img/' + TREE.code + '/';
+    const STORE_KEY = 'researched_' + TREE.nation;
+    const COL = 146, ROW = 172, EMPTY_ROW = 30, LEFT = 40, TOP = 40, CW = 112, CH = 140;
+
+    const nodes = {};
+    TREE.nodes.forEach(n => nodes[n.id] = n);
+    const all = Object.values(nodes);
+    const pageById = {};
+    TREE.pages.forEach(p => pageById[p.id] = p);
+
+    const tree = document.getElementById('tree'), svg = document.getElementById('edges');
+    const nav = document.getElementById('nav'), info = document.getElementById('info');
+
+    // ---------- helpers ----------
+    const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+    function nameParts(n) {
+        const sq = squadsData[n.id];
+        const raw = sq ? sq.localized_name : (n.name || n.id);
+        const m = raw.match(/^\((\d\+?)\)\s*(.*)$/);
+        return m ? { grade: '(' + m[1] + ')', name: m[2] } : { grade: '', name: raw };
+    }
+    const fullName = n => { const p = nameParts(n); return (p.grade ? p.grade + ' ' : '') + p.name; };
+    const rp = '<img src="img/rp.png" alt="RP">';
+
+    function getVetBonus(v) {
+        return [
+            { hp: 0, stam: 0, hRegen: 0, sRegen: 0, wSkill: 0 }, { hp: 0, stam: .10, hRegen: 0, sRegen: .10, wSkill: 0 },
+            { hp: 0, stam: .15, hRegen: 0, sRegen: .15, wSkill: 1 }, { hp: 0, stam: .20, hRegen: 0, sRegen: .20, wSkill: 1 },
+            { hp: .10, stam: .25, hRegen: 1, sRegen: .25, wSkill: 2 }, { hp: .15, stam: .30, hRegen: 2, sRegen: .30, wSkill: 2 },
+            { hp: .20, stam: .35, hRegen: 3, sRegen: .35, wSkill: 3 }, { hp: .25, stam: .40, hRegen: 4, sRegen: .40, wSkill: 3 },
+            { hp: .25, stam: .50, hRegen: 5, sRegen: .50, wSkill: 4 }][v] || { hp: 0, stam: 0, hRegen: 0, sRegen: 0, wSkill: 0 };
+    }
+    function getScaledStats(u) {
+        const b = getVetBonus(u.veterancy_level || 0);
+        return {
+            hp: Math.floor(u.health_percent * (1 + b.hp)),
+            hRegen: ((u.health_regeneration_percent / 100) * (1 + b.hRegen)).toFixed(1),
+            stam: Math.floor(u.stamina_percent * (1 + b.stam)),
+            sRegen: ((u.stamina_regeneration_percent / 100) * 3.0 * (1 + b.sRegen)).toFixed(1),
+            wSkillBonus: b.wSkill
+        };
+    }
+    const iconMap = { shotgun: 'shotgun.png', vehicle: 'vehicle.png', assault_rifle: 'assault_rifle.png', smg: 'smg.png', sniper: 'sniper.png',
+        autorifle: 'autorifle.png', riflegrenade: 'riflegrenade.png', bazooka: 'bazooka.png', mg: 'mg.png', rifle: 'rifle.png',
+        driver_crewman: 'driver_crewman.png', medic: 'medic.png', flamer: 'flamer.png', engineer: 'engineer.png', at_rifle: 'at_rifle.png',
+        binocular: 'binocular.png', stealth_buff: 'stealth_buff.png', recon: 'recon.png', tech: 'engineer.png', stg: 'assault_rifle.png', atrifle: 'at_rifle.png' };
+    function getIconUrl(iconName, unit) {
+        if (unit && unit.special_perks && unit.special_perks.includes('medic')) return 'icons_split/medic.png';
+        if (unit && unit.primary_weapon) {
+            const pw = unit.primary_weapon.toLowerCase();
+            if (pw.includes('binocular')) return 'icons_split/binocular.png';
+            if (pw.includes('svt')) return 'icons_split/autorifle.png';
+            if (pw.includes('panzerfaust') || pw.includes('piat') || pw.includes('panzerschreck')) return 'icons_split/bazooka.png';
+            if (pw.includes('enfield_no1_mk3_grenade_launcher')) return 'icons_split/riflegrenade.png';
+        }
+        if (!iconName) return 'icons_split/rifle.png';
+        return 'icons_split/' + (iconMap[iconName] || 'smg.png');
+    }
+    const fmtWeapon = n => (!n || n === '-') ? '-' : n.replace(' grenade', '').split('_').map(w => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase()).join(' ');
+
+    function badgesHtml(sq) {
+        const u = sq.units, un = x => x.unit_name.toLowerCase(), pw = x => (x.primary_weapon || '').toLowerCase();
+        const b = [];
+        if (u.some(x => un(x).includes('officer') || un(x).includes('commisar'))) b.push(['binocular', 'Officer']);
+        if (u.some(x => x.vision_range_m >= 125)) b.push(['recon', 'Recon']);
+        if (u.some(x => (x.special_perks || []).includes('stealth'))) b.push(['stealth_buff', 'Stealth']);
+        if (u.some(x => (x.special_perks || []).includes('body_armor'))) b.push(['armor', 'Armor']);
+        if (u.some(x => x.at_grenade_count > 0)) b.push(['atgrenade', 'AT Grenade']);
+        if (u.some(x => x.smoke_count > 0)) b.push(['smoke', 'Smoke']);
+        if (u.some(x => x.icon === 'bazooka' || /pzf|schreck|bazooka/.test(un(x)) || /piat|panzerfaust|panzerschreck/.test(pw(x)))) b.push(['bazooka', 'Anti-Tank']);
+        else if (u.some(x => x.icon === 'atrifle' || /at_rifle|ptrs/.test(un(x)) || /boys/.test(pw(x)))) b.push(['at_rifle', 'AT Rifle']);
+        if (u.some(x => x.icon === 'mg')) b.push(['mg', 'Machine Gun']);
+        if (sq.vehicle != null || sq.is_motorized) b.push(['vehicle', 'Vehicle']);
+        if (u.some(x => x.has_shovel)) b.push(['shovel', 'Shovel']);
+        const men = u.reduce((s, x) => s + (x.entity_count || 1), 0);
+        const hp = u.reduce((s, x) => s + getScaledStats(x).hp * (x.entity_count || 1), 0) / (men || 1);
+        const col = hp >= 300 ? '#4caf50' : hp > 200 ? 'gold' : 'white';
+        return `<div class="badges">${b.map(([i, t]) => `<img src="icons_split/${i}.png" title="${t}">`).join('')}
+            <div class="count" style="color:${col}" title="Men (colour = avg HP)">${men}</div></div>`;
+    }
+
+    // ---------- state ----------
+    let researched = new Set();
+    try { researched = new Set(JSON.parse(localStorage.getItem(STORE_KEY) || '[]')); } catch (e) {}
+    all.forEach(n => { if (n.start) researched.add(n.id); });
+    const save = () => { try { localStorage.setItem(STORE_KEY, JSON.stringify([...researched])); } catch (e) {} };
+    let target = null, page = null, cards = {}, edges = [], pos = {};
+
+    // Everything needed for a unit, across all subpages
+    function prerequisites(id) {
+        const need = new Set(), stack = [id];
+        while (stack.length) {
+            const c = stack.pop();
+            if (need.has(c) || !nodes[c]) continue;
+            need.add(c); nodes[c].requires.forEach(r => stack.push(r));
+        }
+        return need;
+    }
+
+    // ---------- sidebar navigation ----------
+    function renderNav() {
+        nav.innerHTML = (window.NATIONS || []).map(n => {
+            if (n.code !== TREE.code) return `<a class="nation" href="${n.page}">${esc(n.name)}</a>`;
+            return `<a class="nation open" href="${n.page}">${esc(n.name)}</a>` + TREE.pages.map(p =>
+                `<a class="sub${p.id === page ? ' current' : ''}" href="#${p.id}">${esc(p.name)} <span class="n">(${all.filter(x => x.page === p.id).length})</span></a>`).join('');
+        }).join('');
+    }
+
+    // ---------- draw one subpage ----------
+    function renderPage() {
+        const p = pageById[page], here = all.filter(n => n.page === page);
+        tree.querySelectorAll('.card').forEach(c => c.remove());
+        svg.innerHTML = ''; cards = {}; edges = []; pos = {};
+        const rowY = {}; let y = TOP;
+        for (let r = p.rows[0]; r <= p.rows[1]; r++) { rowY[r] = y; y += here.some(n => n.y === r) ? ROW : EMPTY_ROW; }
+        const minX = Math.min(...here.map(n => n.x));
+        here.forEach(n => pos[n.id] = { x: LEFT + (n.x - minX) * COL, y: rowY[n.y] });
+        const W = LEFT + (Math.max(...here.map(n => n.x)) - minX + 1) * COL + 40, H = y + 20;
+        tree.style.width = W + 'px'; tree.style.height = H + 'px';
+        svg.setAttribute('width', W); svg.setAttribute('height', H);
+
+        here.forEach(c => c.requires.forEach(pid => {
+            if (!pos[pid]) return;
+            const a = pos[pid], b = pos[c.id];
+            const l = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+            l.setAttribute('x1', a.x + CW / 2); l.setAttribute('y1', a.y + CH / 2);
+            l.setAttribute('x2', b.x + CW / 2); l.setAttribute('y2', b.y + CH / 2);
+            svg.appendChild(l);
+            edges.push({ from: pid, to: c.id, el: l });
+        }));
+
+        here.forEach(n => {
+            const el = document.createElement('div'), parts = nameParts(n), sq = squadsData[n.id];
+            const men = sq ? sq.units.reduce((s, x) => s + (x.entity_count || 1), 0) : 0;
+            const ext = n.requires.filter(r => nodes[r] && nodes[r].page !== page);
+            el.className = 'card';
+            el.dataset.id = n.id;
+            el.style.left = pos[n.id].x + 'px'; el.style.top = pos[n.id].y + 'px';
+            el.title = fullName(n) + (sq ? `\n${men} men` : '') + `\nCost: ${n.cost} RP` +
+                (n.requires.length ? '\nRequires: ' + n.requires.map(r => nodes[r] ? fullName(nodes[r]) : r).join(' + ') : '');
+            el.innerHTML = `<img class="portrait" src="${IMG_DIR}${n.id}.jpg" alt="" onerror="this.remove()">
+                <div class="title">${parts.grade ? `<span class="g">${parts.grade}</span> ` : ''}${esc(parts.name)}</div>
+                ${ext.length ? `<div class="ext" title="Also requires: ${esc(ext.map(r => fullName(nodes[r])).join(' + '))}">+ ${esc(pageById[nodes[ext[0]].page].name.split(/[ ,&]/)[0])}</div>` : ''}
+                <div class="cost"></div>${sq ? badgesHtml(sq) : ''}`;
+            tree.appendChild(el);
+            cards[n.id] = el;
+        });
+        document.title = `${TREE.nation} - ${p.name} - Research Tree`;
+        renderNav();
+        refresh();
+    }
+
+    // ---------- state -> view ----------
+    function refresh() {
+        const need = target ? prerequisites(target) : null;
+        Object.entries(cards).forEach(([id, el]) => {
+            const n = nodes[id], done = researched.has(id);
+            el.classList.toggle('done', done);
+            el.classList.toggle('path', !!need && need.has(id) && !done);
+            el.classList.toggle('target', id === target);
+            el.classList.toggle('faded', !!need && !need.has(id));
+            el.querySelector('.cost').innerHTML = n.start ? '' : done ? '&#10003;' : n.cost + rp;
+        });
+        edges.forEach(e => {
+            const on = !!need && need.has(e.from) && need.has(e.to);
+            e.el.setAttribute('class', on ? 'path' : need ? 'faded' : '');
+            if (on) svg.appendChild(e.el);
+        });
+        renderInfo(need);
+    }
+
+    const link = id => `<a href="#" data-go="${id}">${esc(fullName(nodes[id]))}</a>`;
+    function renderInfo(need) {
+        if (!target) {
+            info.innerHTML = `<div class="strip">Unit</div><div class="hint">Click a unit to highlight what it requires and see the total cost.<br>
+                Right-click marks a unit as researched.<br>Double-click opens full unit stats.</div>`;
+            return;
+        }
+        const t = nodes[target], ids = [...need].filter(id => !nodes[id].start);
+        const sum = list => list.reduce((s, id) => s + nodes[id].cost, 0);
+        const todo = ids.filter(id => !researched.has(id));
+        const other = todo.filter(id => nodes[id].page !== t.page);
+        let h = `<div class="total"><b>${sum(todo)}</b> ${rp} to unlock${sum(todo) !== sum(ids) ? ` <span style="color:#777">(${sum(ids)} from scratch)</span>` : ''}</div><table>
+            <tr><th>Own cost</th><td><span class="cost">${t.cost}</span></td></tr>
+            <tr><th>Requires</th><td>${t.requires.filter(r => nodes[r]).map(link).join('<br>') || '-'}</td></tr>
+            ${other.length ? `<tr><th>Other trees</th><td>${other.map(id => `${link(id)} <span class="cost">${nodes[id].cost}</span>`).join('<br>')}</td></tr>` : ''}</table>`;
+        if (squadsData[target]) h += `<div class="sect">Squad</div>` + squadTable(squadsData[target]);
+        info.innerHTML = `<div class="strip"><span>${esc(fullName(t))}</span><button data-act="clear">X</button></div><div class="body">${h}</div>
+            ${squadsData[target] ? '<button class="wide" data-act="stats">Full unit stats...</button>' : ''}`;
+    }
+
+    function squadTable(sq) {
+        const u = sq.units, n = x => x.entity_count || 1;
+        const men = u.reduce((s, x) => s + n(x), 0);
+        const hps = u.map(x => getScaledStats(x).hp);
+        const avgHp = Math.round(u.reduce((s, x) => s + getScaledStats(x).hp * n(x), 0) / men);
+        const weapons = {};
+        u.forEach(x => { const w = fmtWeapon(x.primary_weapon); weapons[w] = (weapons[w] || 0) + n(x); });
+        const total = (cnt, name) => { const m = {}; u.forEach(x => { if (x[cnt] > 0) { const k = fmtWeapon(x[name]); m[k] = (m[k] || 0) + x[cnt] * n(x); } });
+            return Object.entries(m).map(([k, v]) => `${v}&times; ${esc(k)}`).join('<br>') || '-'; };
+        const smoke = u.reduce((s, x) => s + (x.smoke_count || 0) * n(x), 0);
+        const shovels = u.filter(x => x.has_shovel).reduce((s, x) => s + n(x), 0);
+        const perks = [...new Set(u.flatMap(x => x.special_perks || []))].map(p => p.replace(/_/g, ' '));
+        const tiers = [...new Set(u.map(x => x.tier).filter(Boolean))];
+        const row = (k, v) => `<tr><th>${k}</th><td>${v}</td></tr>`;
+        return `<table>
+            ${row('Men', `<b>${men}</b>${sq.is_motorized || sq.vehicle ? ' (motorized)' : ''}`)}
+            ${row('HP', `avg ${avgHp} &middot; ${Math.min(...hps)}&ndash;${Math.max(...hps)}`)}
+            ${row('Tier', tiers.join(', ') || '-')}
+            ${row('Weapons', Object.entries(weapons).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${v}&times; ${esc(k)}`).join('<br>'))}
+            ${row('AT grenades', total('at_grenade_count', 'at_grenade_name'))}
+            ${row('AP grenades', total('ap_grenade_count', 'ap_grenade_name'))}
+            ${row('Smoke', smoke || '-')}
+            ${row('Shovels', shovels || '-')}
+            ${row('Vision', Math.max(...u.map(x => x.vision_range_m)) + ' m')}
+            ${perks.length ? row('Perks', esc(perks.join(', '))) : ''}
+        </table>`;
+    }
+
+    // ---------- navigation between subpages ----------
+    function go(pageId, select) {
+        target = select || null;
+        if (pageId !== page) { page = pageId; history.replaceState(null, '', '#' + pageId); renderPage(); window.scrollTo(0, 0); }
+        else refresh();
+        if (select && cards[select]) cards[select].scrollIntoView({ block: 'center', inline: 'center' });
+    }
+    window.addEventListener('hashchange', () => { const h = location.hash.slice(1); if (pageById[h] && h !== page) go(h); });
+    nav.addEventListener('click', e => {
+        const a = e.target.closest('a.sub');
+        if (a) { e.preventDefault(); go(a.getAttribute('href').slice(1)); }
+    });
+    info.addEventListener('click', e => {
+        const a = e.target.closest('a[data-go]');
+        if (a) { e.preventDefault(); go(nodes[a.dataset.go].page, a.dataset.go); return; }
+        const b = e.target.closest('button');
+        if (b) b.dataset.act === 'stats' ? openSquadDetails(target) : (target = null, refresh());
+    });
+
+    // ---------- card interaction ----------
+    tree.addEventListener('click', e => {
+        if (moved) return;
+        const card = e.target.closest('.card');
+        target = card && card.dataset.id !== target ? card.dataset.id : null;
+        refresh();
+    });
+    tree.addEventListener('dblclick', e => {
+        const card = e.target.closest('.card');
+        if (card && squadsData[card.dataset.id]) openSquadDetails(card.dataset.id);
+    });
+    tree.addEventListener('contextmenu', e => {
+        const card = e.target.closest('.card');
+        if (!card || nodes[card.dataset.id].start) return;
+        e.preventDefault();
+        const id = card.dataset.id;
+        researched.has(id) ? researched.delete(id) : researched.add(id);
+        save(); refresh();
+    });
+
+    let dragging = false, moved = false, sx, sy, sl, st;
+    tree.addEventListener('mousedown', e => {
+        if (e.button !== 0) return;
+        e.preventDefault();
+        dragging = true; moved = false; sx = e.clientX; sy = e.clientY; sl = scrollX; st = scrollY;
+    });
+    window.addEventListener('mousemove', e => {
+        if (!dragging) return;
+        const dx = e.clientX - sx, dy = e.clientY - sy;
+        if (Math.abs(dx) + Math.abs(dy) > 5) { moved = true; document.body.style.cursor = 'grabbing'; }
+        if (moved) window.scrollTo(sl - dx, st - dy);
+    });
+    window.addEventListener('mouseup', () => { dragging = false; document.body.style.cursor = ''; setTimeout(() => moved = false, 0); });
+
+    // ---------- unit stats modal ----------
+    const overlay = document.getElementById('modal-overlay'), modal = document.getElementById('modal-content');
+    function openSquadDetails(id) {
+        const squad = squadsData[id]; if (!squad) return;
+        const u = squad.units;
+        const row = (label, f) => `<tr><td class="row-header">${label}</td>${u.map(x => `<td>${f(x)}</td>`).join('')}</tr>`;
+        document.getElementById('modal-name').textContent = squad.localized_name + ' - unit stats';
+        let h = `<table class="stats"><thead><tr><th class="row-header">Property</th>${u.map(x =>
+            `<th><img src="${getIconUrl(x.icon, x)}" class="icon-img" title="${x.icon}"><span class="weapon-name">${fmtWeapon(x.primary_weapon)}</span></th>`).join('')}</tr></thead><tbody>`;
+        h += row('Quantity', x => 'x' + (x.entity_count || 1));
+        h += row('Tier', x => `<span style="color:gold;font-weight:bold">${x.tier === 'civilian' ? '0' : (x.tier || '-')}</span>`);
+        h += row('HP (Regen)', x => { const s = getScaledStats(x); return `${s.hp}<br><small style="color:#bbb">(+${s.hRegen})</small>`; });
+        h += row('Stam (Regen)', x => { const s = getScaledStats(x); return `${s.stam}<br><small style="color:#bbb">(+${s.sRegen})</small>`; });
+        h += row('Speed', x => x.speed.toFixed(2) + 'x');
+        h += row('Vision', x => x.vision_range_m + 'm');
+        h += row('Smoke Count', x => (x.smoke_count || 0) * (x.entity_count || 1));
+        h += row('Armor', x => (x.special_perks || []).includes('body_armor') ? 'Y' : '');
+        h += row('Shovel', x => x.has_shovel ? 'Y' : '');
+        h += row('AT Grenades', x => x.at_grenade_count > 0 ? `${x.at_grenade_count}<br><small style="color:#bbb">${fmtWeapon(x.at_grenade_name)}</small>` : '');
+        h += row('AP Grenades', x => x.ap_grenade_count > 0 ? `${x.ap_grenade_count}<br><small style="color:#bbb">${fmtWeapon(x.ap_grenade_name)}</small>` : '');
+        h += row('Extra Ammo', x => x.extra_ammo_count > 0 ? `${x.extra_ammo_count}<br><small style="color:#bbb">${fmtWeapon(x.extra_ammo_name)}</small>` : '');
+        const order = ['pistol', 'smg', 'rifle', 'mgun_light', 'mgun', 'rocketlauncher'];
+        const rank = s => order.includes(s) ? order.indexOf(s) : 99;
+        [...new Set(u.flatMap(x => Object.keys(x.skills || {})))].sort((a, b) => rank(a) - rank(b)).forEach(sk => {
+            const label = sk === 'mgun_light' ? 'Light MG' : sk === 'rocketlauncher' ? 'Anti-Tank' : sk.charAt(0).toUpperCase() + sk.slice(1);
+            h += row(label, x => {
+                if (!x.skills || x.skills[sk] === undefined) return '-';
+                const lvl = x.skills[sk] + getScaledStats(x).wSkillBonus;
+                const acc = accuracyData[sk] && accuracyData[sk][lvl];
+                return acc ? `${lvl} <span style="color:${acc < 1 ? '#fff' : '#4caf50'};font-size:.9em">(${acc.toFixed(2)})</span>` : lvl;
+            });
+        });
+        h += row('Perks', x => (x.special_perks || []).length ? `<ul class="perks-list">${x.special_perks.map(p => `<li>${p.charAt(0).toUpperCase() + p.slice(1)}</li>`).join('')}</ul>` : '-');
+        modal.innerHTML = h + '</tbody></table>';
+        overlay.classList.add('active');
+    }
+    const closeModal = () => overlay.classList.remove('active');
+    document.getElementById('close-btn').onclick = closeModal;
+    overlay.addEventListener('click', e => { if (e.target === overlay) closeModal(); });
+    document.addEventListener('keydown', e => {
+        if (e.key !== 'Escape') return;
+        if (overlay.classList.contains('active')) closeModal(); else { target = null; refresh(); }
+    });
+
+    // ---------- start ----------
+    page = pageById[location.hash.slice(1)] ? location.hash.slice(1) : (TREE.defaultPage || TREE.pages[0].id);
+    renderPage();
+})();

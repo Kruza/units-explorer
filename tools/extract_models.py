@@ -8,10 +8,11 @@ and embeds the diffuse texture (downscaled JPEG). Uses the lower-detail LOD when
 """
 import sys, os, re, io, json, struct, zipfile, posixpath, math
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from armor import _blk, bones
+from armor import _blk, bones, _compose
 from PIL import Image
 
 TEX_SIZE = 512
+SCALE = 20          # game units are 5 cm
 SKIP = re.compile(r'enumerator|number|hole|fx|_broken|_destroyed|crash', re.I)
 
 def read_ply(b):
@@ -25,8 +26,11 @@ def read_ply(b):
             n = struct.unpack_from('<I', b, i)[0]; i += 4
             for _ in range(n): i += 1 + b[i]
         elif tag == b'MESH':
-            _, first, count, _ = struct.unpack_from('<4I', b, i); i += 16 + 4
+            _, first, count, _ = struct.unpack_from('<4I', b, i); i += 16
+            if not b[i + 1:i + 1 + b[i]].lower().endswith(b'.mtl'): i += 4     # optional RGBA colour before the material name
             n = b[i]; mat = b[i + 1:i + 1 + n].decode('latin1'); i += 1 + n
+            if b[i:i + 4] not in (b'MESH', b'VERT', b'INDX', b'SKIN', b'BNDS'):   # skinned: bone index list
+                i += 1 + b[i]
             meshes.append((mat, first, count))
         elif tag == b'VERT':
             n, stride, _ = struct.unpack_from('<IHH', b, i); i += 8
@@ -61,6 +65,9 @@ def mdl_parts(mdl):
         lod = re.search(r'\{LODView', own, re.I)
         plain = own[:lod.start()] + own[_blk(own, lod.start()) + 1:] if lod else own
         files = re.findall(r'\{VolumeView "([^"]+\.ply)"', plain, re.I)
+        stems = {re.sub(r'_lod\d+(?=\.ply$)', '', f, flags=re.I) for f in files}
+        if len(stems) < len(files):           # all LODs listed plainly (humans): take _lod1, else the base mesh
+            files = [next((f for f in files if f.lower() == st[:-4].lower() + '_lod1.ply'), st) for st in sorted(stems)]
         if lod:
             alts = re.findall(r'\{VolumeView "([^"]+\.ply)"', own[lod.start():_blk(own, lod.start())], re.I)
             if alts: files.append(alts[1] if len(alts) > 1 else alts[0])     # lower-detail LOD
@@ -101,68 +108,129 @@ def glb(groups):
     j += b' ' * (-len(j) % 4)
     return struct.pack('<III', 0x46546C67, 2, 12 + 8 + len(j) + 8 + len(bins)) + struct.pack('<II', len(j), 0x4E4F534A) + j + struct.pack('<II', len(bins), 0x004E4942) + bytes(bins)
 
+class Paks:
+    """Game archives with name lookup by basename."""
+    def __init__(self, game):
+        r = os.path.join(game, 'resource')
+        self.z = {k: zipfile.ZipFile(os.path.join(r, *v)) for k, v in {
+            'veh': ('entity', '-vehicle.pak'), 'hum': ('entity', 'humanskin.pak'), 'inv': ('entity', 'inventory.pak'),
+            'gl': ('gamelogic.pak',)}.items()}
+        self.names = {k: set(z.namelist()) for k, z in self.z.items()}
+        self.base = {}
+        for k in ('veh', 'hum', 'inv'):
+            for n in self.names[k]:
+                if n.endswith('.def'): self.base.setdefault((k, posixpath.basename(n)[:-4].lower()), n)
+        self.tex = [zipfile.ZipFile(os.path.join(r, 'texture', 'common', f)) for f in ('_vehicle.pak', '_hum.pak', '_weapon.pak', '_military.pak', 'common.pak')]
+        self.texnames = [set(t.namelist()) for t in self.tex]
+        self.tex_cache = {}
+    def read(self, k, n): return self.z[k].read(n)
+    def has(self, k, n): return n in self.names[k]
+    def texture(self, k, mtl_path):
+        if mtl_path in self.tex_cache: return self.tex_cache[mtl_path]
+        jpg = None
+        if self.has(k, mtl_path):
+            m = re.search(r'\{diffuse "\$/([^"]+)"', self.read(k, mtl_path).decode('latin1'))
+            if m:
+                p = m.group(1).lstrip('/').lower() + '.dds'
+                for t, names in zip(self.tex, self.texnames):
+                    hit = p if p in names else next((n for n in names if n.lower() == p), None)
+                    if hit:
+                        try:
+                            im = Image.open(io.BytesIO(t.read(hit))).convert('RGB'); im.thumbnail((TEX_SIZE, TEX_SIZE))
+                            buf = io.BytesIO(); im.save(buf, 'JPEG', quality=80); jpg = buf.getvalue()
+                        except Exception:
+                            pass
+                        break
+        self.tex_cache[mtl_path] = jpg; return jpg
+
+def entity_parts(pk, k, def_path, xf=None, offset=(0, 0, 0)):
+    """parts of a game entity: list of (pak, ply path, affine, offset); also returns the bone table"""
+    folder = posixpath.dirname(def_path)
+    text = pk.read(k, def_path).decode('utf-8', 'replace')
+    inc = [text] + [pk.read(k, posixpath.join(folder, f)).decode('utf-8', 'replace') for f in re.findall(r'\(include\s+"([^"/\\][^"]*)"', text) if pk.has(k, posixpath.join(folder, f))]
+    mdl = next((m for t in inc for m in re.findall(r'\{extension "([^"]+\.mdl)"', t, re.I)), None)
+    if not mdl or not pk.has(k, posixpath.join(folder, mdl)): return [], {}
+    text = pk.read(k, posixpath.join(folder, mdl)).decode('utf-8', 'replace')
+    out = []
+    for ply, a in mdl_parts(text):
+        out.append((k, posixpath.normpath(posixpath.join(folder, ply)), _compose(a, xf) if xf else a, offset))
+    return out, bones(text)
+
+def build(pk, parts):
+    """parts -> glb bytes (or None)"""
+    groups = {}
+    for k, path, (R, t), off in parts:
+        if not pk.has(k, path): continue
+        flip = (R[0][0] * (R[1][1] * R[2][2] - R[1][2] * R[2][1]) - R[0][1] * (R[1][0] * R[2][2] - R[1][2] * R[2][0]) + R[0][2] * (R[1][0] * R[2][1] - R[1][1] * R[2][0])) < 0
+        for mat, P, N, U, I in read_ply(pk.read(k, path)):
+            mtl = posixpath.join(posixpath.dirname(path), mat)
+            g = groups.setdefault((k, mtl), ([], [], [], []))
+            base = len(g[0]); used = sorted(set(I)); remap = {v: n + base for n, v in enumerate(used)}
+            for v in used:
+                p = P[v]; w = [sum(p[c] * R[c][j] for c in range(3)) + t[j] + off[j] for j in range(3)]
+                g[0].append((w[0] / SCALE, w[2] / SCALE, -w[1] / SCALE))          # game z-up units (5 cm) -> glTF y-up metres
+                if N:
+                    n = N[v]; q = [sum(n[c] * R[c][j] for c in range(3)) for j in range(3)]
+                    L = math.sqrt(sum(x * x for x in q)) or 1
+                    g[1].append((q[0] / L, q[2] / L, -q[1] / L))
+                if U: g[2].append(U[v])
+            tri = [remap[v] for v in I]
+            if flip:
+                for c in range(0, len(tri) - 2, 3): tri[c + 1], tri[c + 2] = tri[c + 2], tri[c + 1]
+            g[3].extend(tri)
+    if not groups: return None
+    return glb([(pk.texture(k, m), P, N if len(N) == len(P) else None, U if len(U) == len(P) else None, I) for (k, m), (P, N, U, I) in groups.items()])
+
+def soldier(pk, nat, breed_name, era, offset):
+    """parts for one soldier: body (skinned, rest pose), helmet on the head bone, main weapon on the back"""
+    path = None
+    for e in [era, 'mid', 'early', 'late', '']:
+        cand = 'set/breed/mp/%s/%s%s.set' % (nat, e + '/' if e else '', breed_name)
+        if e is not None and pk.has('gl', cand): path = cand; break
+    if not path: return []
+    br = strip(pk.read('gl', path).decode('utf-8', 'replace'))
+    skin = re.search(r'\{skin "([^"]+)"', br)
+    if not skin: return []
+    d = pk.base.get(('hum', skin.group(1).lower()))
+    if not d: return []
+    parts, bn = entity_parts(pk, 'hum', d, None, offset)
+    world = {k: v[0] for k, v in bn.items()}
+    helm = re.search(r'\{head\s+"?([\w.\-]+)"?\}', br)
+    if helm and ('inv', helm.group(1).lower()) in pk.base and 'head' in world:
+        parts += entity_parts(pk, 'inv', pk.base[('inv', helm.group(1).lower())], world['head'], offset)[0]
+    gun = re.search(r'\{item "([\w\-]+)[^"]*"\s+filling', br) or re.search(r'\{item "([\w\-]+)"\s*\}', br)
+    if gun and ('inv', gun.group(1).lower()) in pk.base and 'gun_back' in world:
+        parts += entity_parts(pk, 'inv', pk.base[('inv', gun.group(1).lower())], world['gun_back'], offset)[0]
+    return parts
+
+def strip(t): return re.sub(r';[^\n]*', '', t)
+
 def main():
     game, nat = sys.argv[1], sys.argv[2]
     repo = sys.argv[3] if len(sys.argv) > 3 else os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    js = open(os.path.join(repo, 'doota', 'units_%s.js' % nat), encoding='utf-8').read()
-    units = json.loads(js[js.index('{'):js.rindex('}') + 1])
-    vz = zipfile.ZipFile(os.path.join(game, 'resource', 'entity', '-vehicle.pak')); names = set(vz.namelist())
-    tz = zipfile.ZipFile(os.path.join(game, 'resource', 'texture', 'common', '_vehicle.pak')); tnames = set(tz.namelist())
-    defs = {}
-    for n in names:
-        if n.endswith('.def'): defs.setdefault(posixpath.basename(n)[:-4], n)
+    only = set(sys.argv[4].split(',')) if len(sys.argv) > 4 else None
+    load = lambda f: (lambda s: json.loads(s[s.index('{'):s.rindex('}') + 1]))(open(os.path.join(repo, 'doota', f), encoding='utf-8').read())
+    units = load('units_%s.js' % nat)
+    tree = {n['id'] for n in load('tree_%s.js' % nat)['nodes']}
+    try: squads = load('data_squads_%s.js' % nat)['squads']
+    except Exception: squads = {}
+    pk = Paks(game)
     out_dir = os.path.join(repo, 'models', nat); os.makedirs(out_dir, exist_ok=True)
-    tex_cache, done, failed, total = {}, [], [], 0
-
-    def texture(folder, mtl):
-        key = posixpath.join(folder, mtl)
-        if key in tex_cache: return tex_cache[key]
-        jpg = None
-        if key in names:
-            m = re.search(r'\{diffuse "\$/([^"]+)"', vz.read(key).decode('latin1'))
-            if m:
-                p = m.group(1).lstrip('/') + '.dds'
-                if p in tnames:
-                    try:
-                        im = Image.open(io.BytesIO(tz.read(p))).convert('RGB')
-                        im.thumbnail((TEX_SIZE, TEX_SIZE))
-                        buf = io.BytesIO(); im.save(buf, 'JPEG', quality=80); jpg = buf.getvalue()
-                    except Exception:
-                        jpg = None
-        tex_cache[key] = jpg; return jpg
-
-    for uid in units:
-        if uid not in defs: continue
-        folder = posixpath.dirname(defs[uid])
-        text = vz.read(defs[uid]).decode('utf-8', 'replace')
-        inc = [text] + [vz.read(posixpath.join(folder, f)).decode('utf-8', 'replace') for f in re.findall(r'\(include\s+"([^"/\\][^"]*)"', text) if posixpath.join(folder, f) in names]
-        mdl_name = next((m for t in inc for m in re.findall(r'\{extension "([^"]+\.mdl)"', t, re.I)), None)
-        if not mdl_name or posixpath.join(folder, mdl_name) not in names:
-            failed.append(uid); continue
-        groups = {}
-        for ply, (R, t) in mdl_parts(vz.read(posixpath.join(folder, mdl_name)).decode('utf-8', 'replace')):
-            path = posixpath.join(folder, ply)
-            if path not in names: continue
-            flip = (R[0][0] * (R[1][1] * R[2][2] - R[1][2] * R[2][1]) - R[0][1] * (R[1][0] * R[2][2] - R[1][2] * R[2][0]) + R[0][2] * (R[1][0] * R[2][1] - R[1][1] * R[2][0])) < 0
-            for mat, P, N, U, I in read_ply(vz.read(path)):
-                g = groups.setdefault(mat, ([], [], [], []))
-                base = len(g[0])
-                used = sorted(set(I)); remap = {v: k + base for k, v in enumerate(used)}
-                for v in used:
-                    p = P[v]; w = [sum(p[k] * R[k][j] for k in range(3)) + t[j] for j in range(3)]
-                    g[0].append((w[0] / 10, w[2] / 10, -w[1] / 10))          # game z-up decimetres -> glTF y-up metres
-                    if N:
-                        n = N[v]; q = [sum(n[k] * R[k][j] for k in range(3)) for j in range(3)]
-                        L = math.sqrt(sum(x * x for x in q)) or 1
-                        g[1].append((q[0] / L, q[2] / L, -q[1] / L))
-                    if U: g[2].append(U[v])
-                tri = [remap[v] for v in I]
-                if flip:
-                    for k in range(0, len(tri) - 2, 3): tri[k + 1], tri[k + 2] = tri[k + 2], tri[k + 1]
-                g[3].extend(tri)
-        if not groups:
-            failed.append(uid); continue
-        data = glb([(texture(folder, m), P, N if len(N) == len(P) else None, U if len(U) == len(P) else None, I) for m, (P, N, U, I) in groups.items()])
+    done, failed, total = [], [], 0
+    jobs = [(u, 'vehicle') for u in units] + [(s, 'squad') for s in squads if s in tree]
+    for uid, kind in jobs:
+        if only and uid not in only: continue
+        if kind == 'vehicle':
+            d = pk.base.get(('veh', uid.lower()))
+            parts = entity_parts(pk, 'veh', d)[0] if d else []
+        else:
+            era = (re.search(r'_(early|mid|late)', uid) or [None, ''])[1]
+            members = [u['unit_name'] for u in squads[uid]['units'] for _ in range(u.get('entity_count', 1))][:12]
+            parts, cols = [], 6
+            for n, name in enumerate(members):     # rows of six, 1.4 m apart (game units: 5 cm)
+                parts += soldier(pk, nat, name, era, (-(n // cols) * 28, (n % cols - (min(len(members), cols) - 1) / 2) * 28, 0))
+        data = build(pk, parts) if parts else None
+        if not data: failed.append(uid); continue
         with open(os.path.join(out_dir, uid + '.glb'), 'wb') as f: f.write(data)
         total += len(data); done.append(uid)
     print('models', len(done), '| total %.1f MB' % (total / 1e6), '| no model', failed)

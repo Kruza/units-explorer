@@ -220,7 +220,7 @@
         if (squadsData[target]) h += `<div class="sect">Squad</div>` + squadTable(squadsData[target]);
         if (unitsData[target]) h += unitTable(unitsData[target]);
         info.innerHTML = `<div class="strip"><span>${esc(fullName(t))}</span><button data-act="clear">X</button></div><div class="body">${h}</div>
-            ${unitsData[target] && unitsData[target].mobility ? '<button class="wide" data-act="3d">3D view</button>' : ''}
+            ${(unitsData[target] && unitsData[target].mobility) || squadsData[target] ? '<button class="wide" data-act="3d">3D view</button>' : ''}
             ${squadsData[target] ? '<button class="wide" data-act="stats">Full unit stats...</button>' : ''}`;
     }
 

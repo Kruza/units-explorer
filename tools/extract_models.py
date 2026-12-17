@@ -17,7 +17,7 @@ TEX_SIZE = int(os.environ.get('TEX_SIZE', 1024))
 HUMAN_LOD = int(os.environ.get('HUMAN_LOD', '1'))      # soldiers: the game's first reduced-detail meshes
 HUMAN_TEX = int(os.environ.get("HUMAN_TEX", 1024))
 SCALE = 20          # game units are 5 cm
-SKIP = re.compile(r'enumerator|number|hole|fx|_broken|_destroyed|crash', re.I)
+SKIP = re.compile(r'enumerator|number|hole|fx|_broken|_destroyed|crash|scissor', re.I)      # 'scissor' meshes only mask water inside open hulls
 
 def read_ply(b):
     """-> list of (material, positions, normals, uvs, indices)"""
@@ -144,6 +144,7 @@ class Paks:
         self.texnames = [set(t.namelist()) for t in self.tex]
         self.tex_cache = {}; self.len_cache = {}
         self.props = zipfile.ZipFile(os.path.join(r, 'properties.pak')); self.anm_cache = {}
+        self.anm_index = {posixpath.basename(n)[:-4].lower(): n for n in self.props.namelist() if n.lower().endswith('.anm') and '/human/' in n.lower()}
     def read(self, k, n): return self.z[k].read(self.lower[k][n.lower()])
     def anim(self, name, frame):
         if (name, frame) not in self.anm_cache: self.anm_cache[(name, frame)] = read_anm(self.props.read(name), frame)
@@ -236,18 +237,37 @@ def entity_parts(pk, k, def_path, xf=None, offset=(0, 0, 0), lod=1, back=None):
 
 STATS = {}
 
-def vehicle_parts(pk, def_path, offset=(0, 0, 0)):
-    """vehicle / gun model plus the weapons the game links onto its bones (pintle and tripod machine guns)"""
+def vehicle_parts(pk, def_path, offset=(0, 0, 0), nat=None, crew=None):
+    """vehicle / gun model plus the weapons the game links onto its bones (pintle and tripod machine guns);
+    with crew = (period, [breed, ...]) the crew sits at the places where the game shows them (open vehicles)"""
     parts, bn = entity_parts(pk, 'veh', def_path, None, offset)
+    low = {k.lower(): k for k in bn}
     folder = posixpath.dirname(def_path)
     text = strip(pk.read('veh', def_path).decode('utf-8', 'replace'))
     text += ''.join(strip(pk.read('veh', posixpath.join(folder, f)).decode('utf-8', 'replace')) for f in re.findall(r'\(include\s+"([^"/\\][^"]*)"', text) if pk.has('veh', posixpath.join(folder, f)))
-    for m in re.finditer(r'\{place\s+"', text, re.I):
+    users = {m.group(2).lower(): m.group(1).lower() for m in re.finditer(r'\{item\s+"([\w\-]+)"[^\n]*\{user\s+"(\w+)"\}', text, re.I)}   # weapons kept in the inventory and mounted on a place
+    for m in re.finditer(r'\{place\s+"(\w+)"', text, re.I):
         blk = text[m.start():_blk(text, m.start()) + 1]
         w, b = re.search(r'\{weapon\s+"([\w\-]+)"', blk, re.I), re.search(r'\{LinkBone\s+"([^"]+)"', blk, re.I)
-        if w and b and ('inv', w.group(1).lower()) in pk.base and b.group(1).lower() in {k.lower() for k in bn}:
-            bone = next(k for k in bn if k.lower() == b.group(1).lower())
-            parts += entity_parts(pk, 'inv', pk.base[('inv', w.group(1).lower())], bn[bone][0], offset)[0]
+        w = w.group(1).lower() if w else users.get(m.group(1).lower())
+        while w and ('inv', w) not in pk.base and '_' in w: w = w.rsplit('_', 1)[0]      # variants ("_left", "_100" belt) share one model
+        if w and b and ('inv', w) in pk.base and b.group(1).lower() in low:
+            parts += entity_parts(pk, 'inv', pk.base[('inv', w)], bn[low[b.group(1).lower()]][0], offset)[0]
+    if crew and nat:
+        anms = {}                                           # boarder animation name -> seat animation file
+        for m in re.finditer(r'\{anm\s+"(\w+)"', text, re.I):
+            e = re.search(r'\{end\s+"([\w\-]+)"', text[m.start():_blk(text, m.start()) + 1], re.I)
+            if e: anms.setdefault(m.group(1).lower(), e.group(1).lower())
+        names = list(crew[1])
+        for m in re.finditer(r'\("(\w+)"[^\n]*?place\((\w+)\)[^\n]*', text):
+            if not names: break
+            line, macro = m.group(0), m.group(1).lower()
+            if 'seat' in macro or 'passenger' in macro: continue
+            arg = lambda k: (re.search(r'\b' + k + r'\((\w+)\)', line) or [None, None])[1]
+            bone = arg('bone') or (m.group(2) if 'visible' in macro else None)       # a place linked to a bone shows its man
+            a = anms.get((arg('animation') or arg('anm_left') or arg('anm') or '').lower())
+            if not bone or bone.lower() not in low or a not in pk.anm_index: continue
+            parts += soldier(pk, nat, names.pop(0), crew[0], offset, xf=bn[low[bone.lower()]][0], anim=pk.anm_index[a])
     return parts
 
 def build(pk, parts, tex_size=TEX_SIZE):
@@ -338,7 +358,7 @@ def read_anm(b, frame=0):
 MIN_BACK = 14        # game units (5 cm): shorter weapons are pistols, kept in the holster
 IDLE = os.environ.get('IDLE', 'properties/animation/human/idle/gun/5_anim_idle_gun_2hand.anm')
 
-def soldier(pk, nat, breed_name, era, offset, variant=0):
+def soldier(pk, nat, breed_name, era, offset, variant=0, xf=None, anim=None):
     """parts for one soldier: skinned body posed with the game's standing idle, helmet on the head, weapon in the right hand"""
     path = None
     for e in [era, 'mid', 'early', 'late', '']:
@@ -351,7 +371,7 @@ def soldier(pk, nat, breed_name, era, offset, variant=0):
     if not d: return []
     parts, bn = entity_parts(pk, 'hum', d, None, offset, lod=HUMAN_LOD)
     rest = {k: v[0] for k, v in bn.items()}
-    anm = pk.anim(IDLE, variant * 45)
+    anm = pk.anim(anim, 0) if anim else pk.anim(IDLE, variant * 45)       # a seat animation (crew in a vehicle) or the standing idle
     posed = {}
     for name, v in bn.items():                       # parents come first
         R, t = v[3]; pos, rot = anm.get(name, (None, None))
@@ -360,6 +380,7 @@ def soldier(pk, nat, breed_name, era, offset, variant=0):
             rot = min(cands, key=lambda M: sum((M[i][j] - R[i][j]) ** 2 for i in range(3) for j in range(3)))
         local = (rot or R, list(pos) if pos else t)
         posed[name] = _compose(local, posed[v[2]]) if v[2] in posed else local
+    if xf: posed = {k: _compose(v, xf) for k, v in posed.items()}      # seated on a vehicle bone
     parts = [p[:5] + ((rest, posed),) for p in parts]
     helm = re.search(r'\{head\s+"?([\w.\-]+)"?\}', br)
     if helm and ('inv', helm.group(1).lower()) in pk.base and 'head' in posed:
@@ -367,7 +388,7 @@ def soldier(pk, nat, breed_name, era, offset, variant=0):
     # weapon in hands: the first loaded weapon, else the first item that is a weapon
     items = [(m.group(1).lower(), bool(m.group(2))) for m in re.finditer(r'\{item "([\w\-]+)[^"]*"\s*(filling|filled)?', br)]
     weapons = [n for n, _ in sorted(items, key=lambda x: not x[1]) if '/-weapon/' in pk.base.get(('inv', n), '') and 'grenade' not in n and 'knife' not in n]
-    if weapons and 'right_hand' in posed:
+    if weapons and 'right_hand' in posed and not anim:
         gb = bn.get('gun_back')                       # the idle animation tilts this bone for a slung rifle; a fuel tank sits upright (rest pose)
         hp, hb = entity_parts(pk, 'inv', pk.base[('inv', weapons[0])], posed['right_hand'], offset, lod=HUMAN_LOD,
                               back=_compose(gb[3], posed[gb[2]]) if gb and gb[2] in posed else None)
@@ -408,8 +429,9 @@ def main():
         if only and uid not in only: continue
         if kind == 'vehicle':
             d = pk.base.get(('veh', uid.lower()))
-            parts = vehicle_parts(pk, d) if d else []
             crew = crews.get(uid.lower())
+            cannon = (units[uid].get('mobility') or {}).get('kind') == 'cannon'
+            parts = vehicle_parts(pk, d, nat=nat, crew=None if cannon else crew) if d else []
             if parts and crew and crew[1] and (units[uid].get('mobility') or {}).get('kind') == 'cannon':     # guns, MGs, mortars: the crew stands beside the piece
                 lo, hi = pk.bounds(parts)
                 parts += row(crew[1][:8], crew[0], lo[0] - 24, (lo[1] + hi[1]) / 2)     # behind the trail
@@ -417,7 +439,7 @@ def main():
             era = (re.search(r'_(early|mid|late)', uid) or [None, ''])[1]
             members = [u['unit_name'] for u in squads[uid]['units'] for _ in range(u.get('entity_count', 1))][:12]
             veh = pk.base.get(('veh', str(squads[uid].get('vehicle') or '').lower()))
-            vparts = vehicle_parts(pk, veh) if veh else []
+            vparts = vehicle_parts(pk, veh) if veh else []       # its men stand beside it
             if vparts:                                  # squad with its transport (or weapon): the vehicle stands next to the men
                 lo, hi = pk.bounds(vparts); half = (min(len(members), 6) - 1) * 14
                 parts = [p[:3] + ((0, 0, 0),) + p[4:] for p in vparts] + row(members, era, hi[0] - 14, lo[1] - 30 - half)

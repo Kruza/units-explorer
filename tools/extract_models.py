@@ -17,7 +17,7 @@ TEX_SIZE = int(os.environ.get('TEX_SIZE', 1024))
 HUMAN_LOD = int(os.environ.get('HUMAN_LOD', '1'))      # soldiers: the game's first reduced-detail meshes
 HUMAN_TEX = int(os.environ.get("HUMAN_TEX", 1024))
 SCALE = 20          # game units are 5 cm
-SKIP = re.compile(r'enumerator|number|hole|fx|_broken|_destroyed|crash|scissor', re.I)      # 'scissor' meshes only mask water inside open hulls
+SKIP = re.compile(r'enumerator|number|hole|fx|_broken|_destroyed|crash|scissor|redball2', re.I)      # 'scissor' meshes only mask water inside open hulls; redball2 is an alternative decal
 
 def read_ply(b):
     """-> list of (material, positions, normals, uvs, indices)"""
@@ -111,7 +111,8 @@ def glb(groups):
             imgs.append({'bufferView': add(data), 'mimeType': mime})
             if mime == 'image/webp': texs.append({'extensions': {'EXT_texture_webp': {'source': len(imgs) - 1}}}); webp = True
             else: texs.append({'source': len(imgs) - 1})
-            if cut is not None: mat['alphaMode'] = 'MASK'; mat['alphaCutoff'] = cut
+            if cut == 'BLEND': mat['alphaMode'] = 'BLEND'
+            elif cut is not None: mat['alphaMode'] = 'MASK'; mat['alphaCutoff'] = cut
             mat['pbrMetallicRoughness']['baseColorTexture'] = {'index': len(texs) - 1}
         else:
             mat['pbrMetallicRoughness']['baseColorFactor'] = [0.45, 0.45, 0.42, 1]
@@ -192,6 +193,9 @@ class Paks:
                         ref = float(rm.group(1)) if rm else 127.0
                         hist = im.getchannel('A').histogram()
                         if sum(hist[:int(ref)]) > 0.003 * im.size[0] * im.size[1]: cut = round(ref / 255, 3)
+                    if bm and bm.group(1) == 'blend' and 'A' in im.getbands():     # alpha-blended material: decals, glass
+                        lo_a, hi_a = im.getchannel('A').getextrema()
+                        if lo_a < 250: cut = 'BLEND'
                     if cut is not None:
                         im = im.convert('RGBA'); im.thumbnail((size, size), Image.LANCZOS)
                         buf = io.BytesIO(); im.save(buf, 'WEBP', quality=82, method=4, exact=False); jpg = (buf.getvalue(), 'image/webp', cut)
@@ -303,10 +307,10 @@ def build(pk, parts, tex_size=TEX_SIZE):
                         if q: q = accn
                     else: STATS['unskinned'] = STATS.get('unskinned', 0) + 1
                 w = [w[j] + off[j] for j in range(3)]
-                g[0].append((w[0] / SCALE, w[2] / SCALE, -w[1] / SCALE))          # game z-up units (5 cm) -> glTF y-up metres
+                g[0].append((w[0] / SCALE, w[2] / SCALE, w[1] / SCALE))           # game units (5 cm, z up, left-handed) -> glTF metres (y up, right-handed)
                 if N:
                     L = math.sqrt(sum(x * x for x in q)) or 1
-                    g[1].append((q[0] / L, q[2] / L, -q[1] / L))
+                    g[1].append((q[0] / L, q[2] / L, q[1] / L))
                 else: g[1].append((0.0, 1.0, 0.0))                     # keep the group's arrays in step when one mesh has no normals / UVs
                 g[2].append(U[v] if U else (0.0, 0.0))
             tri = [remap[v] for v in I]

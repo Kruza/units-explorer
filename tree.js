@@ -169,7 +169,7 @@
                 d = `M${cx},${top.y + CH} L${gx},${top.y + CH + 16} L${gx},${bot.y - 16} L${cx},${bot.y}`;
             } else if (P.y === c.y && between(Math.min(P.x, c.x), Math.max(P.x, c.x), i => i + ',' + c.y)) {
                 // same row with a card in between: go around through the gap above
-                const gy = a.y - (ROW - CH) / 2;
+                const gy = a.y - 9;          // stays clear of a section header above the first row
                 d = `M${a.x + CW / 2},${a.y} L${a.x + CW / 2},${gy} L${b.x + CW / 2},${gy} L${b.x + CW / 2},${b.y}`;
             }
             const l = document.createElementNS('http://www.w3.org/2000/svg', 'path');

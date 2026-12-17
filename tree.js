@@ -8,7 +8,7 @@
     const unitsData = window.unitsData || {};
     const IMG_DIR = 'img/' + TREE.code + '/';
     const STORE_KEY = 'researched_' + TREE.nation;
-    const COL = 146, ROW = 172, EMPTY_ROW = 30, LEFT = 40, TOP = 40, CW = 112, CH = 140;
+    const COL = 146, ROW = 172, EMPTY_ROW = 14, LEFT = 60, TOP = 10, HEAD = 44, CW = 112, CH = 140;
 
     const nodes = {};
     TREE.nodes.forEach(n => nodes[n.id] = n);
@@ -18,8 +18,10 @@
     const ancCache = {};
     const ancestorsOf = id => ancCache[id] || (ancCache[id] = new Set((nodes[id] ? nodes[id].requires : []).flatMap(r => [r, ...ancestorsOf(r)])));
     all.forEach(n => n.direct = n.requires.filter(r => !n.requires.some(o => o !== r && ancestorsOf(o).has(r))));
+    // The whole nation is one canvas, like the game's research screen; "pages" are its sections, top to bottom.
     const pageById = {};
-    TREE.pages.forEach(p => pageById[p.id] = p);
+    const SECTIONS = [...TREE.pages].sort((a, b) => a.rows[0] - b.rows[0]);
+    SECTIONS.forEach(p => pageById[p.id] = p);
 
     const tree = document.getElementById('tree'), svg = document.getElementById('edges');
     const nav = document.getElementById('nav'), info = document.getElementById('info');
@@ -97,7 +99,7 @@
     try { researched = new Set(JSON.parse(localStorage.getItem(STORE_KEY) || '[]')); } catch (e) {}
     all.forEach(n => { if (n.start) researched.add(n.id); });
     const save = () => { try { localStorage.setItem(STORE_KEY, JSON.stringify([...researched])); } catch (e) {} };
-    let target = null, page = null, cards = {}, edges = [], pos = {};
+    let target = null, page = null, cards = {}, edges = [], pos = {}, secY = {};
 
     // Everything needed for a unit, across all subpages
     function prerequisites(id) {
@@ -118,7 +120,7 @@
     if (navOpen[TREE.code] === undefined) navOpen[TREE.code] = true;
     function renderNav() {
         nav.innerHTML = (window.NATIONS || []).map(n => {
-            const subs = n.code === TREE.code ? TREE.pages.map(p => ({ id: p.id, name: p.name, count: all.filter(x => x.page === p.id).length })) : NAV[n.code];
+            const subs = n.code === TREE.code ? SECTIONS.map(p => ({ id: p.id, name: p.name, count: all.filter(x => x.page === p.id).length })) : NAV[n.code];
             const open = subs && navOpen[n.code];
             let h = `<a class="nation${subs ? '' : ' leaf'}${open ? ' open' : ''}${n.code === TREE.code ? ' here' : ''}" href="${n.page}" data-code="${n.code}">${esc(n.name)}</a>`;
             if (open) h += subs.map(p => `<a class="sub${n.code === TREE.code && p.id === page ? ' current' : ''}" href="${n.code === TREE.code ? '' : n.page}#${p.id}">${esc(p.name)} <span class="n">(${p.count})</span></a>`).join('');
@@ -126,16 +128,26 @@
         }).join('');
     }
 
-    // ---------- draw one subpage ----------
+    // ---------- draw the tree: every section on one canvas ----------
     function renderPage() {
-        const p = pageById[page], here = all.filter(n => n.page === page);
-        tree.querySelectorAll('.card').forEach(c => c.remove());
-        svg.innerHTML = ''; cards = {}; edges = []; pos = {};
+        const here = all.filter(n => n.page);
+        tree.querySelectorAll('.card, .section').forEach(c => c.remove());
+        svg.innerHTML = ''; cards = {}; edges = []; pos = {}; secY = {};
         const rowY = {}; let y = TOP;
-        for (let r = p.rows[0]; r <= p.rows[1]; r++) { rowY[r] = y; y += here.some(n => n.y === r) ? ROW : EMPTY_ROW; }
-        const minX = Math.min(...here.map(n => n.x));
+        const minX = Math.min(...here.map(n => n.x)), maxX = Math.max(...here.map(n => n.x));
+        const W = LEFT + (maxX - minX + 1) * COL + 40;
+        SECTIONS.forEach(p => {
+            secY[p.id] = y;
+            const h = document.createElement('div');
+            h.className = 'section'; h.dataset.id = p.id; h.style.top = y + 'px'; h.style.width = (W - 20) + 'px';
+            h.innerHTML = `${esc(p.name)} <span class="n">(${here.filter(n => n.page === p.id).length})</span>`;
+            tree.appendChild(h);
+            y += HEAD;
+            for (let r = p.rows[0]; r <= p.rows[1]; r++) { rowY[r] = y; y += here.some(n => n.y === r) ? ROW : EMPTY_ROW; }
+            y += 26;
+        });
         here.forEach(n => pos[n.id] = { x: LEFT + (n.x - minX) * COL, y: rowY[n.y] });
-        const W = LEFT + (Math.max(...here.map(n => n.x)) - minX + 1) * COL + 40, H = y + 20;
+        const H = y + 20;
         tree.style.width = W + 'px'; tree.style.height = H + 'px';
         svg.setAttribute('width', W); svg.setAttribute('height', H);
 
@@ -146,7 +158,12 @@
             const P = nodes[pid], a = pos[pid], b = pos[c.id];
             let d = `M${a.x + CW / 2},${a.y + CH / 2} L${b.x + CW / 2},${b.y + CH / 2}`;
             const between = (lo, hi, f) => { for (let i = lo + 1; i < hi; i++) if (cell[f(i)]) return true; return false; };
-            if (P.x === c.x && between(Math.min(P.y, c.y), Math.max(P.y, c.y), i => c.x + ',' + i)) {
+            const cross = P.page !== c.page;
+            if (cross) {
+                // requirement in another section: run down the left margin (shown only when highlighted)
+                const gx = LEFT - 26;
+                d = `M${a.x},${a.y + CH / 2} L${gx},${a.y + CH / 2} L${gx},${b.y + CH / 2} L${b.x},${b.y + CH / 2}`;
+            } else if (P.x === c.x && between(Math.min(P.y, c.y), Math.max(P.y, c.y), i => c.x + ',' + i)) {
                 // same column with a card in between: go around through the gap on the left
                 const top = a.y < b.y ? a : b, bot = a.y < b.y ? b : a, gx = a.x - (COL - CW) / 2, cx = a.x + CW / 2;
                 d = `M${cx},${top.y + CH} L${gx},${top.y + CH + 16} L${gx},${bot.y - 16} L${cx},${bot.y}`;
@@ -158,13 +175,13 @@
             const l = document.createElementNS('http://www.w3.org/2000/svg', 'path');
             l.setAttribute('d', d);
             svg.appendChild(l);
-            edges.push({ from: pid, to: c.id, el: l });
+            edges.push({ from: pid, to: c.id, el: l, cross });
         }));
 
         here.forEach(n => {
             const el = document.createElement('div'), parts = nameParts(n), sq = squadsData[n.id];
             const men = sq ? sq.units.reduce((s, x) => s + (x.entity_count || 1), 0) : 0;
-            const ext = n.direct.filter(r => nodes[r] && nodes[r].page !== page);
+            const ext = n.direct.filter(r => nodes[r] && nodes[r].page !== n.page);
             el.className = 'card';
             el.dataset.id = n.id;
             el.style.left = pos[n.id].x + 'px'; el.style.top = pos[n.id].y + 'px';
@@ -177,7 +194,7 @@
             tree.appendChild(el);
             cards[n.id] = el;
         });
-        document.title = `${TREE.nation} - ${p.name} - Research Tree`;
+        document.title = `${TREE.nation} - Research Tree`;
         renderNav();
         refresh();
     }
@@ -195,7 +212,7 @@
         });
         edges.forEach(e => {
             const on = !!need && need.has(e.from) && need.has(e.to);
-            e.el.setAttribute('class', on ? 'path' : need ? 'faded' : '');
+            e.el.setAttribute('class', (e.cross ? 'cross ' : '') + (on ? 'path' : need ? 'faded' : ''));
             if (on) svg.appendChild(e.el);
         });
         renderInfo(need);
@@ -216,7 +233,7 @@
         let h = `<div class="total"><b>${sum(todo)}</b> ${rp} to unlock${sum(todo) !== sum(ids) ? ` <span style="color:#777">(${sum(ids)} from scratch)</span>` : ''}</div><table>
             <tr><th>Own cost</th><td><span class="cost">${t.cost}</span></td></tr>
             <tr><th>Requires</th><td>${t.direct.filter(r => nodes[r]).map(link).join('<br>') || '-'}</td></tr>
-            ${other.length ? `<tr><th>Other trees</th><td>${other.map(id => `${link(id)} <span class="cost">${nodes[id].cost}</span>`).join('<br>')}</td></tr>` : ''}</table>`;
+            ${other.length ? `<tr><th>Other sections</th><td>${other.map(id => `${link(id)} <span class="cost">${nodes[id].cost}</span>`).join('<br>')}</td></tr>` : ''}</table>`;
         if (squadsData[target]) h += `<div class="sect">Squad</div>` + squadTable(squadsData[target]);
         if (unitsData[target]) h += unitTable(unitsData[target]);
         info.innerHTML = `<div class="strip"><span>${esc(fullName(t))}</span><button data-act="clear">X</button></div><div class="body">${h}</div>
@@ -286,6 +303,7 @@
         const row = (k, v) => `<tr><th>${k}</th><td>${v}</td></tr>`;
         return `<table>
             ${row('Men', `<b>${men}</b>${sq.is_motorized || sq.vehicle ? ' (motorized)' : ''}`)}
+            ${sq.vehicle ? row('Vehicle', nodes[sq.vehicle] ? link(sq.vehicle) : esc(weaponName(sq.vehicle))) : ''}
             ${row('HP', `avg ${avgHp} &middot; ${Math.min(...hps)}&ndash;${Math.max(...hps)}`)}
             ${row('Tier', tiers.join(', ') || '-')}
             ${row('Weapons', Object.entries(weapons).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${v}&times; ${esc(k)}`).join('<br>'))}
@@ -298,14 +316,26 @@
         </table>`;
     }
 
-    // ---------- navigation between subpages ----------
+    // ---------- navigation between sections ----------
+    function setPage(id) { if (id !== page) { page = id; history.replaceState(null, '', '#' + id); renderNav(); } }
     function go(pageId, select) {
-        target = select || null;
-        if (pageId !== page) { page = pageId; history.replaceState(null, '', '#' + pageId); renderPage(); window.scrollTo(0, 0); }
-        else refresh();
+        if (select) { target = select; refresh(); }
         if (select && cards[select]) cards[select].scrollIntoView({ block: 'center', inline: 'center' });
+        else window.scrollTo(window.scrollX, tree.getBoundingClientRect().top + window.scrollY + secY[pageId] - 6);
+        setPage(pageId);
     }
     window.addEventListener('hashchange', () => { const h = location.hash.slice(1); if (pageById[h] && h !== page) go(h); });
+    let ticking = false;
+    window.addEventListener('scroll', () => {            // the section under the top of the window is the current one
+        if (ticking) return; ticking = true;
+        requestAnimationFrame(() => {
+            ticking = false;
+            const top = window.scrollY - (tree.getBoundingClientRect().top + window.scrollY) + window.innerHeight * 0.3;
+            let cur = SECTIONS[0].id;
+            SECTIONS.forEach(p => { if (secY[p.id] <= top) cur = p.id; });
+            setPage(cur);
+        });
+    });
     nav.addEventListener('click', e => {
         const a = e.target.closest('a');
         if (!a) return;
@@ -407,6 +437,8 @@
     });
 
     // ---------- start ----------
-    page = pageById[location.hash.slice(1)] ? location.hash.slice(1) : (TREE.defaultPage || TREE.pages[0].id);
+    const first = pageById[location.hash.slice(1)] ? location.hash.slice(1) : SECTIONS[0].id;
+    page = first;
     renderPage();
+    if (first !== SECTIONS[0].id) go(first);
 })();

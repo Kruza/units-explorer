@@ -9,7 +9,7 @@ import sys, os, re, io, json, zipfile, datetime
 from PIL import Image
 
 NATION_NAMES = {'fin': 'Finland', 'ger': 'Germany', 'rus': 'USSR', 'usa': 'USA', 'eng': 'Commonwealth'}
-# Subpages per nation: (id, title, first row, last row). Nations without an entry are split on empty rows.
+# Sections of a nation's tree: (id, title, first row, last row). Nations without an entry are split on empty rows.
 PAGES = {
     'fin': {'default': 'infantry', 'pages': [
         ('command', 'Command & Support', 0, 4),

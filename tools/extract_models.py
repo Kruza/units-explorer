@@ -415,6 +415,16 @@ def soldier(pk, nat, breed_name, era, offset, variant=0, xf=None, anim=None, gri
             parts += entity_parts(pk, 'inv', pk.base[('inv', spare)], posed['gun_back'], offset, lod=HUMAN_LOD)[0]
     return parts
 
+def _blk_paren(t, i):
+    """index of the ')' closing the '(' at t[i]"""
+    d = 0
+    for j in range(i, len(t)):
+        if t[j] == '(': d += 1
+        elif t[j] == ')':
+            d -= 1
+            if d == 0: return j
+    return len(t)
+
 def loadout(pk, breed_text):
     """weapons of a breed, the one in hands first: the inventory's {in_hands N} item, then the other weapons"""
     items = [(m.group(1).lower(), bool(m.group(2))) for m in re.finditer(r'\{item "([\w\-]+)[^"]*"\s*(filling|filled)?', breed_text)]

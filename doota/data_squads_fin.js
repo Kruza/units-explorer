@@ -229,7 +229,7 @@ window.squadsData = {
           "vision_range_m": 100,
           "skills": {
             "rocketlauncher": 3,
-            "rifle": 4,
+            "rifle": 3,
             "pistol": 4,
             "smg": 3,
             "mgun": 3,
@@ -261,7 +261,7 @@ window.squadsData = {
           "vision_range_m": 100,
           "skills": {
             "rocketlauncher": 3,
-            "rifle": 4,
+            "rifle": 3,
             "pistol": 4,
             "smg": 3,
             "mgun": 3,
@@ -2167,7 +2167,7 @@ window.squadsData = {
           "vision_range_m": 100,
           "skills": {
             "rocketlauncher": 3,
-            "rifle": 4,
+            "rifle": 3,
             "pistol": 4,
             "smg": 3,
             "mgun": 3,
@@ -2199,7 +2199,7 @@ window.squadsData = {
           "vision_range_m": 100,
           "skills": {
             "rocketlauncher": 3,
-            "rifle": 4,
+            "rifle": 3,
             "pistol": 4,
             "smg": 3,
             "mgun": 3,
@@ -2231,7 +2231,7 @@ window.squadsData = {
           "vision_range_m": 100,
           "skills": {
             "rocketlauncher": 3,
-            "rifle": 4,
+            "rifle": 3,
             "pistol": 4,
             "smg": 3,
             "mgun": 3,
@@ -2807,7 +2807,7 @@ window.squadsData = {
           "vision_range_m": 100,
           "skills": {
             "rocketlauncher": 3,
-            "rifle": 4,
+            "rifle": 8,
             "pistol": 4,
             "smg": 3,
             "mgun": 3,
@@ -2839,7 +2839,7 @@ window.squadsData = {
           "vision_range_m": 100,
           "skills": {
             "rocketlauncher": 3,
-            "rifle": 4,
+            "rifle": 8,
             "pistol": 4,
             "smg": 3,
             "mgun": 3,
@@ -6591,7 +6591,7 @@ window.squadsData = {
           "vision_range_m": 100,
           "skills": {
             "rocketlauncher": 5,
-            "rifle": 6,
+            "rifle": 5,
             "pistol": 6,
             "smg": 5,
             "mgun": 5,
@@ -6623,7 +6623,7 @@ window.squadsData = {
           "vision_range_m": 100,
           "skills": {
             "rocketlauncher": 5,
-            "rifle": 6,
+            "rifle": 5,
             "pistol": 6,
             "smg": 5,
             "mgun": 5,
@@ -7327,7 +7327,7 @@ window.squadsData = {
           "vision_range_m": 100,
           "skills": {
             "rocketlauncher": 5,
-            "rifle": 6,
+            "rifle": 5,
             "pistol": 6,
             "smg": 5,
             "mgun": 5,
@@ -7359,7 +7359,7 @@ window.squadsData = {
           "vision_range_m": 100,
           "skills": {
             "rocketlauncher": 5,
-            "rifle": 6,
+            "rifle": 5,
             "pistol": 6,
             "smg": 5,
             "mgun": 5,
@@ -7427,7 +7427,7 @@ window.squadsData = {
           "health_regeneration_percent": 10,
           "stamina_percent": 300,
           "stamina_regeneration_percent": 250,
-          "speed": 1,
+          "speed": 1.1,
           "vision_range_m": 100,
           "skills": {
             "rocketlauncher": 5,
@@ -7461,7 +7461,7 @@ window.squadsData = {
           "health_regeneration_percent": 10,
           "stamina_percent": 300,
           "stamina_regeneration_percent": 250,
-          "speed": 1,
+          "speed": 1.1,
           "vision_range_m": 100,
           "skills": {
             "rocketlauncher": 5,
@@ -7495,7 +7495,7 @@ window.squadsData = {
           "health_regeneration_percent": 10,
           "stamina_percent": 300,
           "stamina_regeneration_percent": 250,
-          "speed": 1,
+          "speed": 1.1,
           "vision_range_m": 100,
           "skills": {
             "rocketlauncher": 5,
@@ -7529,7 +7529,7 @@ window.squadsData = {
           "health_regeneration_percent": 10,
           "stamina_percent": 300,
           "stamina_regeneration_percent": 250,
-          "speed": 1,
+          "speed": 1.1,
           "vision_range_m": 100,
           "skills": {
             "rocketlauncher": 5,
@@ -7563,7 +7563,7 @@ window.squadsData = {
           "health_regeneration_percent": 10,
           "stamina_percent": 300,
           "stamina_regeneration_percent": 250,
-          "speed": 1,
+          "speed": 1.1,
           "vision_range_m": 100,
           "skills": {
             "rocketlauncher": 5,
@@ -7597,7 +7597,7 @@ window.squadsData = {
           "health_regeneration_percent": 10,
           "stamina_percent": 300,
           "stamina_regeneration_percent": 250,
-          "speed": 1,
+          "speed": 1.1,
           "vision_range_m": 100,
           "skills": {
             "rocketlauncher": 5,
@@ -9899,7 +9899,7 @@ window.squadsData = {
           "vision_range_m": 100,
           "skills": {
             "rocketlauncher": 3,
-            "rifle": 4,
+            "rifle": 3,
             "pistol": 4,
             "smg": 3,
             "mgun": 3,
@@ -9931,7 +9931,7 @@ window.squadsData = {
           "vision_range_m": 100,
           "skills": {
             "rocketlauncher": 3,
-            "rifle": 4,
+            "rifle": 3,
             "pistol": 4,
             "smg": 3,
             "mgun": 3,
@@ -10003,7 +10003,7 @@ window.squadsData = {
           "vision_range_m": 100,
           "skills": {
             "rocketlauncher": 3,
-            "rifle": 4,
+            "rifle": 3,
             "pistol": 4,
             "smg": 3,
             "mgun": 3,
@@ -10035,7 +10035,7 @@ window.squadsData = {
           "vision_range_m": 100,
           "skills": {
             "rocketlauncher": 3,
-            "rifle": 4,
+            "rifle": 3,
             "pistol": 4,
             "smg": 3,
             "mgun": 3,
@@ -10107,7 +10107,7 @@ window.squadsData = {
           "vision_range_m": 100,
           "skills": {
             "rocketlauncher": 3,
-            "rifle": 4,
+            "rifle": 3,
             "pistol": 4,
             "smg": 3,
             "mgun": 3,
@@ -10139,7 +10139,7 @@ window.squadsData = {
           "vision_range_m": 100,
           "skills": {
             "rocketlauncher": 3,
-            "rifle": 4,
+            "rifle": 3,
             "pistol": 4,
             "smg": 3,
             "mgun": 3,
@@ -10171,7 +10171,7 @@ window.squadsData = {
           "vision_range_m": 100,
           "skills": {
             "rocketlauncher": 3,
-            "rifle": 4,
+            "rifle": 3,
             "pistol": 4,
             "smg": 3,
             "mgun": 3,
@@ -10205,9 +10205,9 @@ window.squadsData = {
           "tier": "II",
           "health_percent": 200,
           "health_regeneration_percent": 10,
-          "stamina_percent": 125,
+          "stamina_percent": 225,
           "stamina_regeneration_percent": 100,
-          "speed": 1,
+          "speed": 1.1,
           "vision_range_m": 100,
           "skills": {
             "rocketlauncher": 3,
@@ -10451,7 +10451,7 @@ window.squadsData = {
           "health_regeneration_percent": 10,
           "stamina_percent": 300,
           "stamina_regeneration_percent": 250,
-          "speed": 1,
+          "speed": 1.1,
           "vision_range_m": 125,
           "skills": {
             "rocketlauncher": 5,
@@ -10493,7 +10493,7 @@ window.squadsData = {
           "health_regeneration_percent": 10,
           "stamina_percent": 300,
           "stamina_regeneration_percent": 250,
-          "speed": 1,
+          "speed": 1.1,
           "vision_range_m": 125,
           "skills": {
             "rocketlauncher": 5,
@@ -10531,13 +10531,20 @@ window.squadsData = {
           "icon": "tech",
           "veterancy_level": 0,
           "tier": "II",
-          "health_percent": 200,
+          "health_percent": 150,
           "health_regeneration_percent": 10,
           "stamina_percent": 125,
           "stamina_regeneration_percent": 100,
           "speed": 1,
           "vision_range_m": 100,
-          "skills": {},
+          "skills": {
+            "rocketlauncher": 2,
+            "rifle": 2,
+            "pistol": 3,
+            "smg": 3,
+            "mgun": 3,
+            "mgun_light": 3
+          },
           "special_perks": [
             "tank_commander"
           ],
@@ -10558,13 +10565,20 @@ window.squadsData = {
           "icon": "tech",
           "veterancy_level": 0,
           "tier": "II",
-          "health_percent": 200,
+          "health_percent": 150,
           "health_regeneration_percent": 10,
           "stamina_percent": 125,
           "stamina_regeneration_percent": 100,
           "speed": 1,
           "vision_range_m": 100,
-          "skills": {},
+          "skills": {
+            "rocketlauncher": 2,
+            "rifle": 2,
+            "pistol": 3,
+            "smg": 3,
+            "mgun": 3,
+            "mgun_light": 3
+          },
           "special_perks": [],
           "primary_weapon": "lahti_l35",
           "smoke_count": 0,

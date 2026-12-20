@@ -419,7 +419,7 @@
             const label = sk === 'mgun_light' ? 'Light MG' : sk === 'rocketlauncher' ? 'Anti-Tank' : sk.charAt(0).toUpperCase() + sk.slice(1);
             h += row(label, x => {
                 if (!x.skills || x.skills[sk] === undefined) return '-';
-                const lvl = x.skills[sk] + getScaledStats(x).wSkillBonus;
+                const lvl = Math.min(8, x.skills[sk] + getScaledStats(x).wSkillBonus);      // the game has eight skill levels
                 const acc = accuracyData[sk] && accuracyData[sk][lvl];
                 return acc ? `${lvl} <span style="color:${acc < 1 ? '#fff' : '#4caf50'};font-size:.9em">(${acc.toFixed(2)})</span>` : lvl;
             });

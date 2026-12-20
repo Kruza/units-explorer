@@ -304,7 +304,7 @@
         return `<table>
             ${row('Men', `<b>${men}</b>${sq.is_motorized || sq.vehicle ? ' (motorized)' : ''}`)}
             ${sq.vehicle ? row('Vehicle', nodes[sq.vehicle] ? link(sq.vehicle) : esc(weaponName(sq.vehicle))) : ''}
-            ${row('HP', `avg ${avgHp} &middot; ${Math.min(...hps)}&ndash;${Math.max(...hps)}`)}
+            ${row('HP per man', Math.min(...hps) === Math.max(...hps) ? avgHp : `${Math.min(...hps)}&ndash;${Math.max(...hps)} (average ${avgHp})`)}
             ${row('Tier', tiers.join(', ') || '-')}
             ${row('Weapons', Object.entries(weapons).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${v}&times; ${esc(k)}`).join('<br>'))}
             ${row('AT grenades', total('at_grenade_count', 'at_grenade_name'))}

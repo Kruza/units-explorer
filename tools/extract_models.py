@@ -422,7 +422,7 @@ def loadout(pk, breed_text):
     loaded = [n for n, f in items if f and ok(n)] + [n for n, f in items if not f and ok(n) and '/-weapon/' in pk.base[('inv', n)]]     # single-shot launchers carry no magazine
     ih = re.search(r'\{in_hands\s+(\d+)', breed_text)
     held = items[int(ih.group(1))][0] if ih and int(ih.group(1)) < len(items) else None
-    if held not in loaded: held = loaded[0] if loaded else None
+    if held not in [n for n, f in items if f and ok(n)]: held = loaded[0] if loaded else None      # binoculars in hand: show the man's gun instead
     return ([held] if held else []) + [n for n in loaded if n != held]
 
 def _det(R): return R[0][0] * (R[1][1] * R[2][2] - R[1][2] * R[2][1]) - R[0][1] * (R[1][0] * R[2][2] - R[1][2] * R[2][0]) + R[0][2] * (R[1][0] * R[2][1] - R[1][1] * R[2][0])
